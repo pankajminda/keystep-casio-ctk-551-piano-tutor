@@ -108,7 +108,7 @@ export const OfflineIndicator: React.FC = () => {
   return (
     <div
       role="status"
-      className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-600 px-3.5 py-2 text-xs font-medium text-white shadow-lg"
+      className="fixed bottom-20 md:bottom-4 landscape-phone:bottom-4 left-4 right-4 sm:right-auto z-50 flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-600 px-3.5 py-2 text-xs font-medium text-white shadow-lg"
     >
       <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
       <span>Offline Mode — All lessons and microphone detection continue working locally.</span>

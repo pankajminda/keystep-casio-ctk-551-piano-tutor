@@ -1,0 +1,102 @@
+{
+  "entities": {
+    "LearnerSyncProfile": {
+      "title": "LearnerSyncProfile",
+      "description": "Cross-device cloud snapshot of a KeyStep learner's progress, Guided Path state, Trinity exam scores, and calibration preferences.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this learner sync document.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown in the Studio Settings cloud sync panel.",
+          "maxLength": 100
+        },
+        "streakDays": {
+          "type": "number",
+          "description": "Current consecutive practice day streak."
+        },
+        "lastPracticeDate": {
+          "type": "string",
+          "description": "Local YYYY-MM-DD date of last recorded practice, or empty string.",
+          "maxLength": 20
+        },
+        "totalMinutesPracticed": {
+          "type": "number",
+          "description": "Cumulative minutes practiced across all sessions."
+        },
+        "dailyGoalMinutes": {
+          "type": "number",
+          "description": "Learner's daily practice target in minutes (5-120)."
+        },
+        "drillsCompleted": {
+          "type": "number",
+          "description": "Total practice drills completed."
+        },
+        "calibration": {
+          "type": "object",
+          "description": "Acoustic calibration profile and Casio CTK-551 transpose setting."
+        },
+        "progress": {
+          "type": "object",
+          "description": "Map of lesson IDs to completion, best accuracy, stars, attempts, and tricky measures."
+        },
+        "dailyMinutesByDate": {
+          "type": "object",
+          "description": "Map of YYYY-MM-DD dates to practiced minutes."
+        },
+        "trinity": {
+          "type": "object",
+          "description": "Best Trinity College London scores per grade across chord drills, sight-reading, aural, knowledge, and mock exams."
+        },
+        "guidedPath": {
+          "type": "object",
+          "description": "Guided Path onboarding state, starting phase (1-5), and daily checklist completions."
+        },
+        "schemaVersion": {
+          "type": "number",
+          "description": "Integer schema version for forward-compatible migrations."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the cloud sync profile was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the cloud sync profile was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "displayName",
+        "streakDays",
+        "lastPracticeDate",
+        "totalMinutesPracticed",
+        "dailyGoalMinutes",
+        "drillsCompleted",
+        "calibration",
+        "progress",
+        "dailyMinutesByDate",
+        "trinity",
+        "guidedPath",
+        "schemaVersion",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/learnerSync/{userId}": {
+      "schema": {
+        "$ref": "#/entities/LearnerSyncProfile"
+      },
+      "description": "Private, owner-only cross-device cloud sync document keyed strictly by the authenticated user's UID."
+    }
+  }
+}

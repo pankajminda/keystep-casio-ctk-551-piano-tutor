@@ -20,10 +20,12 @@ import {
   generateDrillLesson,
   getDailySeed,
 } from '../utils/drillGenerator';
+import { AiExerciseBuilder } from './AiExerciseBuilder';
 
 interface PracticeDrillsViewProps {
   store: LearnerStore;
   onStartDrill: (lesson: Lesson, config: DrillConfig) => void;
+  onLaunchCustomLesson?: (lesson: Lesson) => void;
 }
 
 const KEY_SIGNATURES: DrillKeySig[] = ['C Major', 'G Major (1♯)', 'F Major (1♭)', 'A Minor'];
@@ -31,6 +33,7 @@ const KEY_SIGNATURES: DrillKeySig[] = ['C Major', 'G Major (1♯)', 'F Major (1�
 export const PracticeDrillsView: React.FC<PracticeDrillsViewProps> = ({
   store,
   onStartDrill,
+  onLaunchCustomLesson,
 }) => {
   const [category, setCategory] = useState<DrillCategory>('sightReading');
   const [keySignature, setKeySignature] = useState<DrillKeySig>('C Major');
@@ -153,6 +156,14 @@ export const PracticeDrillsView: React.FC<PracticeDrillsViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Gemma 4 Custom Exercise & Groove Builder */}
+      {onLaunchCustomLesson && (
+        <AiExerciseBuilder
+          learningStyle="western"
+          onLaunchLesson={onLaunchCustomLesson}
+        />
+      )}
 
       {/* Adaptive Personalized Daily Drill */}
       <section className="rounded-2xl border border-sky-500/40 bg-white dark:bg-slate-900 p-6 sm:p-7 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
@@ -380,8 +391,8 @@ export const PracticeDrillsView: React.FC<PracticeDrillsViewProps> = ({
                 {(
                   [
                     { id: 'beginner', label: 'Easy' },
-                    { id: 'developing', label: 'Mid' },
-                    { id: 'twoHand', label: 'Wide' },
+                    { id: 'developing', label: 'Medium' },
+                    { id: 'twoHand', label: 'Hard' },
                   ] as const
                 ).map((c) => (
                   <button

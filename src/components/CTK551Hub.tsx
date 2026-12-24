@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  Cable,
   CheckCircle2,
   Gauge,
+  Headphones,
   Library,
   Maximize2,
   Mic,
@@ -14,6 +16,7 @@ import {
   RotateCcw,
   Search,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   Volume2,
   Waves,
@@ -29,7 +32,13 @@ import {
   CTK551_TONE_GUIDE,
   CTK_ACCOMP_STYLES,
 } from '../data/ctk551Manual';
-import { CalibrationProfile, DetectedPitchFrame } from '../types/music';
+import { useMidi } from '../hooks/useMidi';
+import {
+  CalibrationProfile,
+  DetectedPitchFrame,
+  MidiNoteOnEvent,
+  MidiSustainEvent,
+} from '../types/music';
 import { CTK551_WHITE_KEY_COUNT, midiToNoteName } from '../utils/musicTheory';
 import { CasioKeyboard } from './CasioKeyboard';
 import { ChordLibraryModal } from './ChordLibraryModal';
@@ -38,6 +47,7 @@ interface CTK551HubProps {
   calibration: CalibrationProfile;
   onUpdateTranspose: (semitones: number) => void;
   onOpenCalibration: () => void;
+  onOpenAndroidMidiGuide?: () => void;
 }
 
 type HubSection = 'accompaniment' | 'expression' | 'manual';
@@ -86,6 +96,7 @@ export const CTK551Hub: React.FC<CTK551HubProps> = ({
   calibration,
   onUpdateTranspose,
   onOpenCalibration,
+  onOpenAndroidMidiGuide,
 }) => {
   const [section, setSection] = useState<HubSection>('accompaniment');
   const [showChordLibrary, setShowChordLibrary] = useState(false);
@@ -159,6 +170,7 @@ export const CTK551Hub: React.FC<CTK551HubProps> = ({
   const [dynStepIdx, setDynStepIdx] = useState(0);
   const [dynCompleted, setDynCompleted] = useState(false);
   const [lastDynLevel, setLastDynLevel] = useState<DynamicLevel | null>(null);
+  const [lastMidiVelocity, setLastMidiVelocity] = useState<number | null>(null);
   const [simRms, setSimRms] = useState<number>(0);
   const lastDynStrikeRef = useRef<number>(0);
 
@@ -277,6 +289,67 @@ export const CTK551Hub: React.FC<CTK551HubProps> = ({
     []
   );
 
+  // ==================== WEB MIDI INTEGRATION (Roland UM-ONE mk2) ====================
+  const sectionRef = useRef(section);
+  sectionRef.current = section;
+
+  const handleMidiNoteOn = useCallback(
+    (event: MidiNoteOnEvent) => {
+      if (sectionRef.current !== 'expression') return;
+      // 4A. Exact MIDI Touch Velocity (1..127) -> p (1..45), mf (46..91), f (92..127)
+      const lvl: DynamicLevel =
+        event.velocity <= 45 ? 'p' : event.velocity <= 91 ? 'mf' : 'f';
+      setLastMidiVelocity(event.velocity);
+      registerDynamicStrike(lvl);
+
+      // 4C. Anchor Pitch Bend on the struck MIDI key
+      setBendAnchorMidi(event.midi);
+      bendHoldFramesRef.current = 0;
+    },
+    [registerDynamicStrike]
+  );
+
+  const handleMidiSustain = useCallback((event: MidiSustainEvent) => {
+    if (sectionRef.current !== 'expression') return;
+    pedalDownRef.current = event.down;
+    if (!event.down) {
+      liftedDuringTransitionRef.current = true;
+    }
+    setPedalDown(event.down);
+  }, []);
+
+  const midiSubscriber = useMemo(
+    () => ({
+      onNoteOn: handleMidiNoteOn,
+      onSustain: handleMidiSustain,
+    }),
+    [handleMidiNoteOn, handleMidiSustain]
+  );
+
+  const { midiState, connectMidi, setSynthMonitor } = useMidi(midiSubscriber);
+
+  // Live MIDI Chord Book Verification (C2-F#3 Zone)
+  useEffect(() => {
+    if (section !== 'accompaniment' || activeTargetMidis.length === 0) return;
+    if (
+      midiState.heldMidis.length > 0 &&
+      activeTargetMidis.every((m) => midiState.heldMidis.includes(m))
+    ) {
+      setChordVerified(true);
+    }
+  }, [section, midiState.heldMidis, activeTargetMidis]);
+
+  const combinedPressedMidis = useMemo(() => {
+    if (midiState.heldMidis.length === 0) return pressedMidis;
+    if (pressedMidis.length === 0) return midiState.heldMidis;
+    return Array.from(new Set([...pressedMidis, ...midiState.heldMidis]));
+  }, [pressedMidis, midiState.heldMidis]);
+
+  const midiChordMatchedMidis = useMemo(
+    () => activeTargetMidis.filter((m) => midiState.heldMidis.includes(m)),
+    [activeTargetMidis, midiState.heldMidis]
+  );
+
   const toggleExpressionMic = async () => {
     if (exprMicActive) {
       stopAllMic();
@@ -329,14 +402,28 @@ export const CTK551Hub: React.FC<CTK551HubProps> = ({
     }
   };
 
-  // Compute live pitch bend offset in cents (from mic or virtual wheel)
+  // Compute live pitch bend offset in cents (from 14-bit MIDI wheel, mic, or virtual wheel)
   const liveBendCents = useMemo(() => {
+    if (
+      midiState.hasHardwareDevice &&
+      (midiState.pitchBendCents !== 0 || midiState.heldMidis.length > 0)
+    ) {
+      return midiState.pitchBendCents;
+    }
     if (exprMicActive && exprFrame?.active && exprFrame.midiFloat !== null && bendAnchorMidi !== null) {
       const raw = Math.round((exprFrame.midiFloat - bendAnchorMidi) * 100);
       return Math.max(-250, Math.min(250, raw));
     }
     return virtualWheelCents;
-  }, [exprMicActive, exprFrame, bendAnchorMidi, virtualWheelCents]);
+  }, [
+    midiState.hasHardwareDevice,
+    midiState.pitchBendCents,
+    midiState.heldMidis.length,
+    exprMicActive,
+    exprFrame,
+    bendAnchorMidi,
+    virtualWheelCents,
+  ]);
 
   // Check if current pitch bend target is smoothly locked
   useEffect(() => {
@@ -521,10 +608,13 @@ export const CTK551Hub: React.FC<CTK551HubProps> = ({
     return CTK551_TONE_GUIDE.filter((t) => t.micRating === toneFilter);
   }, [toneFilter]);
 
-  // Live RMS normalized percentage for Dynamics Meter
+  // Live RMS or MIDI Velocity normalized percentage for Dynamics Meter
   const activeDynRms = exprMicActive ? exprFrame?.rms ?? 0 : simRms;
   const gateBase = Math.max(0.01, calibration.sensitivityThreshold);
-  const dynMeterPct = Math.min(100, Math.round((activeDynRms / (gateBase * 6.5)) * 100));
+  const dynMeterPct =
+    midiState.hasHardwareDevice && !exprMicActive && lastMidiVelocity !== null
+      ? Math.min(100, Math.round((lastMidiVelocity / 127) * 100))
+      : Math.min(100, Math.round((activeDynRms / (gateBase * 6.5)) * 100));
 
   return (
     <div className="space-y-6 landscape-phone:space-y-4">
@@ -718,6 +808,18 @@ export const CTK551Hub: React.FC<CTK551HubProps> = ({
                     </button>
                     <button
                       type="button"
+                      onClick={() => void connectMidi()}
+                      className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                        midiState.hasHardwareDevice
+                          ? 'border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <Cable className="h-3.5 w-3.5" />
+                      {midiState.hasHardwareDevice ? 'MIDI Active' : 'Verify via MIDI'}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => void toggleChordMic()}
                       className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors cursor-pointer ${
                         chordMicActive
@@ -726,18 +828,24 @@ export const CTK551Hub: React.FC<CTK551HubProps> = ({
                       }`}
                     >
                       {chordMicActive ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
-                      {chordMicActive ? 'Mic Checking' : 'Verify on Casio'}
+                      {chordMicActive ? 'Mic Checking' : 'Verify via Mic'}
                     </button>
                   </div>
-                  {chordMicError && (
-                    <p className="mt-2 text-xs text-rose-600 dark:text-rose-400">{chordMicError}</p>
+                  {(chordMicError || midiState.errorMessage) && (
+                    <p className="mt-2 text-xs text-rose-600 dark:text-rose-400">
+                      {chordMicError ?? midiState.errorMessage}
+                    </p>
                   )}
-                  {chordMicActive && (
+                  {(chordMicActive || midiState.hasHardwareDevice || chordVerified) && (
                     <div className="mt-2 text-xs font-medium">
                       {chordVerified ? (
                         <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
                           <CheckCircle2 className="h-3.5 w-3.5" />
                           Verified {activeVoicing.symbol} cleanly on your CTK-551!
+                        </span>
+                      ) : midiState.hasHardwareDevice ? (
+                        <span className="text-slate-500 dark:text-slate-400">
+                          Press the highlighted keys in C2–F♯3 on your CTK-551 (MODE = NORMAL transmits raw chord notes over MIDI).
                         </span>
                       ) : (
                         <span className="text-slate-500 dark:text-slate-400">
@@ -807,10 +915,18 @@ export const CTK551Hub: React.FC<CTK551HubProps> = ({
             <CasioKeyboard
               viewRange={fullBoard ? [0, CTK551_WHITE_KEY_COUNT] : [0, 21]}
               targetNotes={activeTargetNotes}
-              matchedMidis={chordVerified ? activeTargetMidis : chordFrame?.chordMatchedMidis ?? []}
-              detectedMidi={chordFrame?.active ? chordFrame.midi : null}
+              matchedMidis={
+                chordVerified
+                  ? activeTargetMidis
+                  : midiChordMatchedMidis.length > 0
+                    ? midiChordMatchedMidis
+                    : chordFrame?.chordMatchedMidis ?? []
+              }
+              detectedMidi={
+                midiState.lastNoteOn?.midi ?? (chordFrame?.active ? chordFrame.midi : null)
+              }
               isWrongPitch={false}
-              pressedMidis={pressedMidis}
+              pressedMidis={combinedPressedMidis}
               showNoteNames={true}
               accompanimentSplit={true}
               onKeyPress={handleTouchKey}
@@ -964,21 +1080,66 @@ export const CTK551Hub: React.FC<CTK551HubProps> = ({
       {/* ==================== TAB 2: TOUCH RESPONSE, SUSTAIN PEDAL & PITCH BEND ==================== */}
       {section === 'expression' && (
         <div className="space-y-6">
-          {/* Shared Expression Microphone Activation Strip */}
+          {/* Shared Expression MIDI & Microphone Activation Strip */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                Expression Microphone Listener
+                Expression MIDI Cable &amp; Microphone Listener
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Enable live microphone to score real CTK-551 Touch Response dynamics and Pitch Bend
-                wheel sweeps—or use the built-in interactive test controls below.
+                {midiState.hasHardwareDevice
+                  ? `MIDI Connected (${midiState.primaryDeviceName ?? 'USB-MIDI'}) — reading exact 1–127 Touch Velocity, Sustain Pedal (CC 64), and 14-bit Pitch Bend.`
+                  : 'Connect your Roland UM-ONE mk2 USB-MIDI cable for digital velocity, sustain pedal, and pitch bend—or enable the microphone / touch controls.'}
               </p>
-              {exprMicError && (
-                <p className="mt-1 text-xs text-rose-600 dark:text-rose-400">{exprMicError}</p>
+              {(exprMicError || midiState.errorMessage) && (
+                <p className="mt-1 text-xs text-rose-600 dark:text-rose-400">
+                  {exprMicError ?? midiState.errorMessage}
+                </p>
               )}
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void connectMidi()}
+                className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border px-3.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  midiState.hasHardwareDevice
+                    ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Cable className="h-4 w-4" />
+                {midiState.hasHardwareDevice
+                  ? `MIDI: ${midiState.primaryDeviceName ?? 'Active'}`
+                  : 'Connect MIDI'}
+              </button>
+
+              {onOpenAndroidMidiGuide && (
+                <button
+                  type="button"
+                  onClick={onOpenAndroidMidiGuide}
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  <Smartphone className="h-3.5 w-3.5 text-sky-500" />
+                  Android MIDI Guide
+                </button>
+              )}
+
+              {midiState.hasHardwareDevice && (
+                <button
+                  type="button"
+                  onClick={() => setSynthMonitor(!midiState.synthMonitorEnabled)}
+                  title="Play app piano sound when pressing physical MIDI keys"
+                  className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold cursor-pointer ${
+                    midiState.synthMonitorEnabled
+                      ? 'border-sky-500 bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <Headphones className="h-3.5 w-3.5" />
+                  Synth {midiState.synthMonitorEnabled ? 'On' : 'Off'}
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => void toggleExpressionMic()}
@@ -987,7 +1148,7 @@ export const CTK551Hub: React.FC<CTK551HubProps> = ({
                 }`}
               >
                 {exprMicActive ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-                {exprMicActive ? 'Stop Mic' : 'Enable Mic for Drills'}
+                {exprMicActive ? 'Stop Mic' : 'Enable Mic'}
               </button>
               <button
                 type="button"
@@ -1018,6 +1179,7 @@ export const CTK551Hub: React.FC<CTK551HubProps> = ({
                   setDynStepIdx(0);
                   setDynCompleted(false);
                   setLastDynLevel(null);
+                  setLastMidiVelocity(null);
                   setSimRms(0);
                 }}
                 className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 px-3 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer self-start sm:self-auto"
@@ -1068,7 +1230,9 @@ export const CTK551Hub: React.FC<CTK551HubProps> = ({
                   {dynCompleted
                     ? 'Crescendo mastered!'
                     : lastDynLevel
-                      ? `Last strike: ${lastDynLevel.toUpperCase()}`
+                      ? `Last strike: ${lastDynLevel.toUpperCase()}${
+                          lastMidiVelocity !== null ? ` (MIDI vel ${lastMidiVelocity}/127)` : ''
+                        }`
                       : 'Strike any key on your CTK-551'}
                 </span>
               </div>

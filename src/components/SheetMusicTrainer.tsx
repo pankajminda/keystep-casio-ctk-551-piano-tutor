@@ -3,8 +3,10 @@ import {
   ArrowDown,
   ArrowUp,
   BookOpen,
+  Cable,
   CheckCircle2,
   Eye,
+  Headphones,
   HelpCircle,
   Keyboard,
   Mic,
@@ -20,20 +22,37 @@ import {
 } from 'lucide-react';
 import { pianoSynth } from '../audio/pianoSynth';
 import { pitchEngine } from '../audio/pitchEngine';
+import { useMidi } from '../hooks/useMidi';
 import {
   BASS_PRIMER_NOTES,
+  DYNAMICS_ARTICULATION_GUIDE,
   ESSENTIAL_SYMBOLS,
   findPrimerNoteInfo,
   FLASHCARD_DECKS,
   FlashcardDeckId,
+  FLAT_ORDER_MNEMONIC,
   KEY_SIGNATURES_GUIDE,
+  KeySignatureCard,
+  REST_VALUES,
+  RestValueCard,
   RHYTHM_VALUES,
   RhythmValueCard,
+  SCORE_ROADMAPS_GUIDE,
+  ScoreRoadmapItem,
+  SHARP_ORDER_MNEMONIC,
   StaffClef,
   StaffNoteInfo,
+  TIES_SLURS_GUIDE,
+  TIME_SIGNATURES_GUIDE,
+  TimeSignatureGuideItem,
   TREBLE_PRIMER_NOTES,
 } from '../data/sheetMusicPrimer';
-import { CalibrationProfile, DetectedPitchFrame } from '../types/music';
+import {
+  CalibrationProfile,
+  DetectedPitchFrame,
+  MidiNoteOffEvent,
+  MidiNoteOnEvent,
+} from '../types/music';
 import {
   getAccidental,
   getWhiteUnitRange,
@@ -41,12 +60,16 @@ import {
   midiToNoteLetter,
   midiToNoteName,
 } from '../utils/musicTheory';
+import { BhatkhandeLipiAcademy } from './BhatkhandeLipiAcademy';
 import { CasioKeyboard } from './CasioKeyboard';
+import { SightReadingPhraseTrainer } from './SightReadingPhraseTrainer';
+import { WesternReadingCourseView } from './WesternReadingCourseView';
 
-type TrainerTab = 'explorer' | 'rhythm' | 'flashcards';
+type AcademyTradition = 'western' | 'indian';
+type TrainerTab = 'course' | 'explorer' | 'rhythm' | 'phrases' | 'flashcards';
 type ExplorerClefView = 'treble' | 'bass' | 'grand';
 type ExplorerFilter = 'all' | 'line' | 'space' | 'landmark';
-type QuizInputMode = 'mic' | 'keys' | 'letters';
+type QuizInputMode = 'midi' | 'mic' | 'keys' | 'letters';
 
 interface FlashcardItem {
   midi: number;
@@ -165,6 +188,110 @@ const RhythmGlyphSvg: React.FC<{ id: RhythmValueCard['id'] }> = ({ id }) => {
           <line x1="35.3" y1="11" x2="63.1" y2="11" stroke="currentColor" strokeWidth="4.2" />
         </g>
       )}
+
+      {id === 'triplet' && (
+        <g>
+          <text x="46" y="10" textAnchor="middle" fontSize="11" fontWeight="bold" fill="currentColor">
+            3
+          </text>
+          {[22, 44, 66].map((cx) => (
+            <g key={cx}>
+              <ellipse cx={cx} cy="38" rx="5.5" ry="4" fill="currentColor" transform={`rotate(-16 ${cx} 38)`} />
+              <line x1={cx + 5} y1="37" x2={cx + 5} y2="16" stroke="currentColor" strokeWidth="1.8" />
+            </g>
+          ))}
+          <line x1="26" y1="16" x2="72" y2="16" stroke="currentColor" strokeWidth="3.4" />
+        </g>
+      )}
+
+      {id === 'sixteenth' && (
+        <g>
+          {[16, 35, 54, 73].map((cx) => (
+            <g key={cx}>
+              <ellipse cx={cx} cy="39" rx="5" ry="3.7" fill="currentColor" transform={`rotate(-16 ${cx} 39)`} />
+              <line x1={cx + 4.4} y1="38" x2={cx + 4.4} y2="13" stroke="currentColor" strokeWidth="1.6" />
+            </g>
+          ))}
+          <line x1="20" y1="13" x2="78" y2="13" stroke="currentColor" strokeWidth="3.2" />
+          <line x1="20" y1="19" x2="78" y2="19" stroke="currentColor" strokeWidth="3.2" />
+        </g>
+      )}
+    </svg>
+  );
+};
+
+const RestGlyphSvg: React.FC<{ id: RestValueCard['id'] }> = ({ id }) => (
+  <svg
+    viewBox="0 0 88 54"
+    className="h-12 w-20 shrink-0 text-slate-900 dark:text-slate-100"
+    aria-hidden="true"
+  >
+    {[10, 18, 26, 34, 42].map((y) => (
+      <line key={y} x1="6" y1={y} x2="82" y2={y} stroke="currentColor" strokeOpacity="0.24" strokeWidth="1" />
+    ))}
+    {id === 'wholeRest' && (
+      <rect x="35" y="18" width="18" height="6" fill="currentColor" />
+    )}
+    {id === 'halfRest' && (
+      <rect x="35" y="20" width="18" height="6" fill="currentColor" />
+    )}
+    {id === 'quarterRest' && (
+      <text x="44" y="38" textAnchor="middle" fontSize="34" fontFamily="serif" fill="currentColor">
+        𝄽
+      </text>
+    )}
+    {id === 'eighthRest' && (
+      <g>
+        <circle cx="40" cy="23" r="3" fill="currentColor" />
+        <path d="M 41 25 Q 47 26 50 20 L 42 40" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+      </g>
+    )}
+    {id === 'sixteenthRest' && (
+      <g>
+        <circle cx="42" cy="19" r="2.7" fill="currentColor" />
+        <circle cx="38" cy="28" r="2.7" fill="currentColor" />
+        <path d="M 43 21 Q 48 22 51 16 L 41 42 M 39 30 Q 44 31 47 26" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      </g>
+    )}
+  </svg>
+);
+
+const KeySignatureMiniStaffSvg: React.FC<{ card: KeySignatureCard }> = ({ card }) => {
+  const topY = 14;
+  const gap = 7;
+  const half = gap / 2;
+  return (
+    <svg viewBox="0 0 124 54" className="h-12 w-28 shrink-0 text-slate-800 dark:text-slate-200" aria-hidden="true">
+      {[0, 1, 2, 3, 4].map((i) => (
+        <line
+          key={i}
+          x1="4"
+          y1={topY + i * gap}
+          x2="120"
+          y2={topY + i * gap}
+          stroke="currentColor"
+          strokeOpacity="0.28"
+          strokeWidth="1"
+        />
+      ))}
+      <text x="8" y={topY + 25} fontSize="34" fontFamily="serif" fill="currentColor">
+        𝄞
+      </text>
+      {card.trebleSteps.map((stp, idx) => {
+        const y = topY + (38 - stp) * half + 4;
+        return (
+          <text
+            key={`${card.id}-${idx}`}
+            x={38 + idx * 12}
+            y={y}
+            fontSize="14"
+            fontWeight="bold"
+            className="fill-sky-600 dark:fill-sky-400"
+          >
+            {card.kind === 'sharp' ? '♯' : '♭'}
+          </text>
+        );
+      })}
     </svg>
   );
 };
@@ -173,18 +300,24 @@ interface SheetMusicTrainerProps {
   calibration: CalibrationProfile;
   onOpenCalibration: () => void;
   onLogPracticeTime?: (elapsedMinutes: number) => void;
+  initialTradition?: AcademyTradition;
+  saPitchClass?: number;
 }
 
 export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
   calibration,
   onOpenCalibration,
   onLogPracticeTime,
+  initialTradition = 'western',
+  saPitchClass = 1,
 }) => {
-  const [activeTab, setActiveTab] = useState<TrainerTab>('explorer');
+  const [tradition, setTradition] = useState<AcademyTradition>(initialTradition);
+  const [activeTab, setActiveTab] = useState<TrainerTab>('course');
 
-  // --- Tab 1: Interactive Staff Explorer state ---
+  // --- Tab 2: Interactive Staff Explorer state ---
   const [clefView, setClefView] = useState<ExplorerClefView>('treble');
   const [explorerFilter, setExplorerFilter] = useState<ExplorerFilter>('all');
+  const [showExtendedLedgers, setShowExtendedLedgers] = useState(false);
   const [selectedNote, setSelectedNote] = useState<{ midi: number; clef: StaffClef }>({
     midi: 67, // G4 landmark default
     clef: 'treble',
@@ -194,10 +327,13 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
   const [explorerDetectedMidi, setExplorerDetectedMidi] = useState<number | null>(null);
   const [pressedMidis, setPressedMidis] = useState<number[]>([]);
 
-  // --- Tab 2: Rhythm & Symbols state ---
+  // --- Tab 3: Rhythm, Rests, Roadmaps & Key Signatures state ---
   const [playingRhythmId, setPlayingRhythmId] = useState<string | null>(null);
   const [activeBeatPulse, setActiveBeatPulse] = useState<number | null>(null);
-  const [activeMeterDemo, setActiveMeterDemo] = useState<'4/4' | '3/4' | null>(null);
+  const [activeMeterDemo, setActiveMeterDemo] = useState<TimeSignatureGuideItem['meter'] | null>(null);
+  const [activeRoadmapId, setActiveRoadmapId] = useState<string | null>(null);
+  const [activeRoadmapBarIdx, setActiveRoadmapBarIdx] = useState<number | null>(null);
+  const [keySigFilter, setKeySigFilter] = useState<'all' | 'sharp' | 'flat'>('all');
   const rhythmTimersRef = useRef<number[]>([]);
 
   // --- Tab 3: Note Flashcard Trainer state ---
@@ -247,6 +383,8 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
     setPlayingRhythmId(null);
     setActiveMeterDemo(null);
     setActiveBeatPulse(null);
+    setActiveRoadmapId(null);
+    setActiveRoadmapBarIdx(null);
   }, []);
 
   useEffect(() => {
@@ -344,10 +482,10 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
   }, [selectedNote]);
 
   const explorerKeyboardRange = useMemo<[number, number]>(() => {
-    if (clefView === 'treble') return getWhiteUnitRange(60, 79);
-    if (clefView === 'bass') return getWhiteUnitRange(43, 60);
-    return getWhiteUnitRange(43, 79);
-  }, [clefView]);
+    if (clefView === 'treble') return getWhiteUnitRange(60, showExtendedLedgers ? 84 : 79);
+    if (clefView === 'bass') return getWhiteUnitRange(showExtendedLedgers ? 36 : 43, 60);
+    return getWhiteUnitRange(showExtendedLedgers ? 36 : 43, showExtendedLedgers ? 84 : 79);
+  }, [clefView, showExtendedLedgers]);
 
   const handleExplorerSelectNote = (midi: number, clef: StaffClef) => {
     setSelectedNote({ midi, clef });
@@ -397,22 +535,53 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
     rhythmTimersRef.current.push(endT);
   };
 
-  const playMeterDemo = (meter: '4/4' | '3/4') => {
+  const playRestCardDemo = (card: RestValueCard) => {
     stopRhythmDemo();
-    setActiveMeterDemo(meter);
-    const beats = meter === '4/4' ? 4 : 3;
-    const beatMs = 560;
+    setPlayingRhythmId(card.id);
+    const beatMs = 620;
+
+    for (let b = 0; b < 4; b++) {
+      const t = window.setTimeout(() => {
+        pianoSynth.playMetronomeClick(b === 0);
+        setActiveBeatPulse(b + 1);
+      }, b * beatMs);
+      rhythmTimersRef.current.push(t);
+    }
+
+    card.demoNotes.forEach((n) => {
+      const t = window.setTimeout(() => {
+        pianoSynth.playNote(n.midi, (n.durationBeats * beatMs) / 1000, 0.8);
+      }, n.beat * beatMs);
+      rhythmTimersRef.current.push(t);
+    });
+
+    const endT = window.setTimeout(() => {
+      setPlayingRhythmId(null);
+      setActiveBeatPulse(null);
+    }, 4 * beatMs + 180);
+    rhythmTimersRef.current.push(endT);
+  };
+
+  const playMeterDemo = (item: TimeSignatureGuideItem) => {
+    stopRhythmDemo();
+    setActiveMeterDemo(item.meter);
+    const beats = item.beatsPerBar;
     const totalBars = 2;
-    const patternMidis = meter === '4/4' ? [60, 64, 67, 64] : [60, 64, 67];
 
     for (let bar = 0; bar < totalBars; bar++) {
       for (let b = 0; b < beats; b++) {
         const idx = bar * beats + b;
+        const beatNum = b + 1;
+        const isAccent = item.accentBeats.includes(beatNum);
         const t = window.setTimeout(() => {
-          pianoSynth.playMetronomeClick(b === 0);
-          pianoSynth.playNote(patternMidis[b], 0.42, b === 0 ? 0.85 : 0.65);
-          setActiveBeatPulse(b + 1);
-        }, idx * beatMs);
+          pianoSynth.playMetronomeClick(beatNum === 1);
+          pianoSynth.playNote(
+            item.patternMidis[b % item.patternMidis.length],
+            (item.beatMs / 1000) * 0.78,
+            isAccent ? 0.86 : 0.62
+          );
+          setActiveBeatPulse(beatNum);
+        }, idx * item.beatMs);
         rhythmTimersRef.current.push(t);
       }
     }
@@ -420,8 +589,41 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
     const endT = window.setTimeout(() => {
       setActiveMeterDemo(null);
       setActiveBeatPulse(null);
-    }, totalBars * beats * beatMs + 160);
+    }, totalBars * beats * item.beatMs + 160);
     rhythmTimersRef.current.push(endT);
+  };
+
+  const playRoadmapWalkthrough = (item: ScoreRoadmapItem) => {
+    stopRhythmDemo();
+    setActiveRoadmapId(item.id);
+    const stepMs = 560;
+
+    item.playOrder.forEach((barIdx, seqPos) => {
+      const t = window.setTimeout(() => {
+        setActiveRoadmapBarIdx(barIdx);
+        const bar = item.bars[barIdx];
+        if (bar) {
+          pianoSynth.playNote(bar.midi, 0.45, 0.8);
+        }
+      }, seqPos * stepMs);
+      rhythmTimersRef.current.push(t);
+    });
+
+    const endT = window.setTimeout(() => {
+      setActiveRoadmapId(null);
+      setActiveRoadmapBarIdx(null);
+    }, item.playOrder.length * stepMs + 200);
+    rhythmTimersRef.current.push(endT);
+  };
+
+  const playDynamicDemo = (demo: { midi: number; durationSec: number; velocity: number; delayMs: number }[]) => {
+    stopRhythmDemo();
+    demo.forEach((d) => {
+      const t = window.setTimeout(() => {
+        pianoSynth.playNote(d.midi, d.durationSec, d.velocity);
+      }, d.delayMs);
+      rhythmTimersRef.current.push(t);
+    });
   };
 
   const playSymbolDemo = (midis: number[]) => {
@@ -500,11 +702,13 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
       setQuizFeedback({
         kind: 'idle',
         message:
-          quizInputMode === 'mic'
-            ? 'Play this note on your Casio CTK-551'
-            : quizInputMode === 'keys'
-              ? 'Tap the matching key on the keyboard below'
-              : 'Tap the note letter name below',
+          quizInputMode === 'midi'
+            ? 'Play this note on your MIDI-connected Casio CTK-551'
+            : quizInputMode === 'mic'
+              ? 'Play this note on your Casio CTK-551'
+              : quizInputMode === 'keys'
+                ? 'Tap the matching key on the keyboard below'
+                : 'Tap the note letter name below',
       });
     },
     [activeDeck, includeAccidentals, pickNextCard, quizInputMode]
@@ -587,8 +791,8 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
         setQuizStats(updatedStats);
         saveFlashcardStats(updatedStats);
 
-        // Play confirmation tone only when not using mic (avoid feedback loop into mic)
-        if (quizInputMode !== 'mic') {
+        // Play confirmation tone only for touch/letter input (physical Casio already sounds on MIDI/Mic unless Headphone Synth is enabled)
+        if (quizInputMode !== 'mic' && quizInputMode !== 'midi') {
           pianoSynth.playNote(target.midi, 0.55, 0.78);
         }
 
@@ -619,7 +823,7 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
             setQuizFeedback({
               kind: 'idle',
               message:
-                quizInputMode === 'mic'
+                quizInputMode === 'midi' || quizInputMode === 'mic'
                   ? 'Play the next note on your Casio CTK-551'
                   : 'Identify the next note',
             });
@@ -657,6 +861,76 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
     },
     [onLogPracticeTime, pickNextCard, quizInputMode]
   );
+
+  // --- Live Web MIDI Integration (Roland UM-ONE mk2 / USB-MIDI) ---
+  const quizAutoMidiRef = useRef(false);
+  const midiRoutingRef = useRef({
+    activeTab,
+    clefView,
+    quizInputMode,
+    roundComplete,
+  });
+  midiRoutingRef.current = {
+    activeTab,
+    clefView,
+    quizInputMode,
+    roundComplete,
+  };
+
+  const handleMidiNoteOn = useCallback(
+    (event: MidiNoteOnEvent) => {
+      const ctx = midiRoutingRef.current;
+      if (ctx.activeTab === 'explorer') {
+        const targetClef: StaffClef =
+          ctx.clefView === 'treble'
+            ? 'treble'
+            : ctx.clefView === 'bass'
+              ? 'bass'
+              : event.midi >= 60
+                ? 'treble'
+                : 'bass';
+        setExplorerDetectedMidi(event.midi);
+        setSelectedNote({ midi: event.midi, clef: targetClef });
+      } else if (
+        ctx.activeTab === 'flashcards' &&
+        ctx.quizInputMode === 'midi' &&
+        !ctx.roundComplete
+      ) {
+        evaluateFlashcardAnswer({ midi: event.midi });
+      }
+    },
+    [evaluateFlashcardAnswer]
+  );
+
+  const handleMidiNoteOff = useCallback((event: MidiNoteOffEvent) => {
+    if (midiRoutingRef.current.activeTab === 'explorer' && event.heldMidis.length === 0) {
+      setExplorerDetectedMidi(null);
+    }
+  }, []);
+
+  const midiSubscriber = useMemo(
+    () => ({
+      onNoteOn: handleMidiNoteOn,
+      onNoteOff: handleMidiNoteOff,
+    }),
+    [handleMidiNoteOn, handleMidiNoteOff]
+  );
+
+  const { midiState, connectMidi, setSynthMonitor } = useMidi(midiSubscriber);
+
+  // Auto-select MIDI quiz input mode once when physical MIDI cable is detected
+  useEffect(() => {
+    if (midiState.hasHardwareDevice && !quizAutoMidiRef.current) {
+      quizAutoMidiRef.current = true;
+      setQuizInputMode('midi');
+    }
+  }, [midiState.hasHardwareDevice]);
+
+  const combinedPressedMidis = useMemo(() => {
+    if (midiState.heldMidis.length === 0) return pressedMidis;
+    if (pressedMidis.length === 0) return midiState.heldMidis;
+    return Array.from(new Set([...pressedMidis, ...midiState.heldMidis]));
+  }, [pressedMidis, midiState.heldMidis]);
 
   // Flashcard Mic Listener
   useEffect(() => {
@@ -787,24 +1061,30 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
   // --- SVG Render: Interactive Staff Explorer ---
   const renderExplorerStaff = () => {
     const isGrand = clefView === 'grand';
+    const trebleList = showExtendedLedgers
+      ? TREBLE_PRIMER_NOTES
+      : TREBLE_PRIMER_NOTES.filter((n) => !n.isExtendedLedger);
+    const bassList = showExtendedLedgers
+      ? BASS_PRIMER_NOTES
+      : BASS_PRIMER_NOTES.filter((n) => !n.isExtendedLedger);
+
     const notesToRender: StaffNoteInfo[] =
       clefView === 'treble'
-        ? TREBLE_PRIMER_NOTES
+        ? trebleList
         : clefView === 'bass'
-          ? BASS_PRIMER_NOTES
+          ? bassList
           : [
-              // Grand staff shows Bass G2..B3, shared Middle C4, then Treble D4..G5
-              ...BASS_PRIMER_NOTES.filter((n) => n.midi < 60),
+              ...bassList.filter((n) => n.midi < 60),
               TREBLE_PRIMER_NOTES[0], // Middle C bridge
-              ...TREBLE_PRIMER_NOTES.filter((n) => n.midi > 60),
+              ...trebleList.filter((n) => n.midi > 60),
             ];
 
     const startX = 94;
-    const stepX = isGrand ? 36 : 56;
+    const stepX = isGrand ? (showExtendedLedgers ? 32 : 36) : showExtendedLedgers ? 46 : 56;
     const svgWidth = Math.max(660, startX + notesToRender.length * stepX + 44);
-    const trebleTopY = 50;
-    const bassTopY = isGrand ? 174 : 50;
-    const svgHeight = isGrand ? 286 : 168;
+    const trebleTopY = showExtendedLedgers ? 66 : 50;
+    const bassTopY = isGrand ? (showExtendedLedgers ? 196 : 174) : 50;
+    const svgHeight = isGrand ? (showExtendedLedgers ? 336 : 286) : showExtendedLedgers ? 206 : 168;
 
     const showTrebleLines = clefView === 'treble' || isGrand;
     const showBassLines = clefView === 'bass' || isGrand;
@@ -1228,56 +1508,117 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Header + 3-Tab Mode Switcher */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+      {/* Unified Tradition Switcher: Western Staff Academy vs Hindustani Bhatkhande Lipi */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Sheet Music Primer &amp; Note Trainer
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+            Sheet Music &amp; Notation Academy
           </h1>
-          <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
-            Learn how notes, clefs, and rhythms map directly onto your 61-key Casio CTK-551—then drill
-            instant note recognition with your microphone, on-screen keys, or letter flashcards.
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
+            Zero-to-fluent conservatory literacy in both Western Staff notation and Hindustani Bhatkhande Lipi.
           </p>
         </div>
 
         <div
-          className="inline-flex items-center rounded-xl bg-slate-200/80 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1 shrink-0 self-start lg:self-auto"
+          className="inline-flex items-center rounded-xl bg-slate-200/80 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1 shrink-0 self-start sm:self-auto"
           role="tablist"
-          aria-label="Sheet music learning sections"
+          aria-label="Choose notation tradition"
         >
-          {(
-            [
-              { id: 'explorer', label: '01. Staff Explorer', icon: BookOpen },
-              { id: 'rhythm', label: '02. Rhythm & Symbols', icon: Music2 },
-              { id: 'flashcards', label: '03. Note Flashcards', icon: Sparkles },
-            ] as const
-          ).map((t) => {
-            const Icon = t.icon;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                aria-selected={activeTab === t.id}
-                onClick={() => setActiveTab(t.id)}
-                className={`inline-flex min-h-[40px] items-center gap-1.5 px-3 sm:px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeTab === t.id
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5 text-sky-500" aria-hidden="true" />
-                {t.label}
-              </button>
-            );
-          })}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tradition === 'western'}
+            onClick={() => setTradition('western')}
+            className={`min-h-[40px] px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              tradition === 'western'
+                ? 'bg-white dark:bg-slate-800 text-sky-600 dark:text-sky-400 shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            Western Grand Staff
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tradition === 'indian'}
+            onClick={() => setTradition('indian')}
+            className={`min-h-[40px] px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              tradition === 'indian'
+                ? 'bg-white dark:bg-slate-800 text-amber-600 dark:text-amber-400 shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            Hindustani Bhatkhande Lipi
+          </button>
         </div>
       </div>
 
-      {/* ================================================================= */}
-      {/* TAB 1: INTERACTIVE STAFF EXPLORER                                 */}
-      {/* ================================================================= */}
-      {activeTab === 'explorer' && (
+      {tradition === 'indian' ? (
+        <BhatkhandeLipiAcademy
+          saPitchClass={saPitchClass}
+          onLogPracticeTime={onLogPracticeTime}
+        />
+      ) : (
+        <div className="space-y-6">
+          {/* 5-Tab Western Sheet Music Academy Navigation */}
+          <div
+            className="inline-flex flex-wrap items-center rounded-xl bg-slate-200/80 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1"
+            role="tablist"
+            aria-label="Western sheet music learning modules"
+          >
+            {(
+              [
+                { id: 'course', label: '01. Reading Course (12)', icon: BookOpen },
+                { id: 'explorer', label: '02. Staff Explorer', icon: Piano },
+                { id: 'rhythm', label: '03. Symbols, Rests & Keys', icon: Music2 },
+                { id: 'phrases', label: '04. Phrases & Chords', icon: Play },
+                { id: 'flashcards', label: '05. Note Flashcards', icon: Sparkles },
+              ] as const
+            ).map((t) => {
+              const Icon = t.icon;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === t.id}
+                  onClick={() => setActiveTab(t.id)}
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 px-3 sm:px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === t.id
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 text-sky-500" aria-hidden="true" />
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* ================================================================= */}
+          {/* TAB 1: 12-LESSON PROGRESSIVE WESTERN SIGHT-READING COURSE         */}
+          {/* ================================================================= */}
+          {activeTab === 'course' && (
+            <WesternReadingCourseView
+              onOpenPhraseTrainer={() => setActiveTab('phrases')}
+            />
+          )}
+
+          {/* ================================================================= */}
+          {/* TAB 4: MULTI-BAR PHRASES, INTERVALS & CHORD SHAPES                */}
+          {/* ================================================================= */}
+          {activeTab === 'phrases' && (
+            <SightReadingPhraseTrainer
+              calibration={calibration}
+              onLogPracticeTime={onLogPracticeTime}
+            />
+          )}
+
+          {/* ================================================================= */}
+          {/* TAB 2: INTERACTIVE STAFF EXPLORER                                 */}
+          {/* ================================================================= */}
+          {activeTab === 'explorer' && (
         <div className="space-y-6">
           {/* Controls Strip */}
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1342,7 +1683,34 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
                 ))}
               </div>
 
-              {/* Optional Live Casio Mic Listener */}
+              <button
+                type="button"
+                onClick={() => setShowExtendedLedgers((v) => !v)}
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  showExtendedLedgers
+                    ? 'border-sky-500 bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                    : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                Ledgers C2–C6: {showExtendedLedgers ? 'On' : 'Off'}
+              </button>
+
+              {/* Live MIDI Cable + Optional Casio Mic Listener */}
+              <button
+                type="button"
+                onClick={() => void connectMidi()}
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  midiState.hasHardwareDevice
+                    ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Cable className="h-4 w-4" />
+                {midiState.hasHardwareDevice
+                  ? `MIDI: ${midiState.primaryDeviceName ?? 'Connected'}`
+                  : 'Connect MIDI'}
+              </button>
+
               <button
                 type="button"
                 onClick={() => setExplorerMicOn((v) => !v)}
@@ -1480,7 +1848,9 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
               </span>
               <span className="font-mono tabular-nums">
                 Selected: {midiToNoteName(selectedInfo.midi)}
-                {explorerDetectedMidi !== null ? ` · Mic heard: ${midiToNoteName(explorerDetectedMidi)}` : ''}
+                {explorerDetectedMidi !== null
+                  ? ` · ${midiState.hasHardwareDevice ? 'MIDI' : 'Live'}: ${midiToNoteName(explorerDetectedMidi)}`
+                  : ''}
               </span>
             </div>
             <div className="h-32 sm:h-36">
@@ -1493,10 +1863,10 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
                     finger: 1,
                   },
                 ]}
-                matchedMidis={[]}
+                matchedMidis={midiState.heldMidis}
                 detectedMidi={explorerDetectedMidi}
                 isWrongPitch={false}
-                pressedMidis={pressedMidis}
+                pressedMidis={combinedPressedMidis}
                 showNoteNames={true}
                 onKeyPress={handleExplorerKeyPress}
                 onKeyRelease={() => setPressedMidis([])}
@@ -1577,16 +1947,123 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
             </div>
           </section>
 
-          {/* Section 2: Accidentals & Time Signatures */}
+          {/* Section 2: Rests (Measured Silence) */}
+          <section className="space-y-4">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                Musical Rests (Measured Silence)
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Every note length has a matching rest symbol—lift your fingers cleanly and count the silent clicks!
+              </p>
+            </div>
+
+            <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+              {REST_VALUES.map((rest) => {
+                const isPlaying = playingRhythmId === rest.id;
+                return (
+                  <div
+                    key={rest.id}
+                    className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  >
+                    <div className="flex items-center gap-4 min-w-0">
+                      <RestGlyphSvg id={rest.id} />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                            {rest.name}
+                          </h3>
+                          <span className="font-mono text-xs font-semibold tabular-nums text-sky-600 dark:text-sky-400">
+                            {rest.beatsLabel}
+                          </span>
+                          <span className="text-xs text-slate-500 dark:text-slate-400">
+                            · {rest.silentBeatHint}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                          {rest.description} <strong className="text-slate-800 dark:text-slate-200">{rest.memoryTrick}</strong>
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => (isPlaying ? stopRhythmDemo() : playRestCardDemo(rest))}
+                      className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border px-4 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        isPlaying
+                          ? 'border-sky-500 bg-sky-600 text-white'
+                          : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                      {isPlaying ? 'Listening…' : 'Hear Silence'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Section 3: Ties vs Slurs, Dots & Fermata */}
+          <section className="space-y-4">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                Ties vs. Slurs, Dots &amp; Fermata
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                How curved arcs and dots transform note length and legato phrasing.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {TIES_SLURS_GUIDE.map((item) => (
+                <div
+                  key={item.id}
+                  className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col justify-between gap-3.5"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">{item.name}</h3>
+                      <span className="font-mono text-xs font-semibold text-sky-600 dark:text-sky-400">
+                        {item.symbolText}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{item.rule}</p>
+                    <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 rounded-lg px-3 py-2">
+                      <strong>Watch out:</strong> {item.commonMistake}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopRhythmDemo();
+                      const beatMs = 560;
+                      item.demoNotes.forEach((n) => {
+                        const t = window.setTimeout(() => {
+                          pianoSynth.playNote(n.midi, (n.durationBeats * beatMs) / 1000, 0.8);
+                        }, n.beat * beatMs);
+                        rhythmTimersRef.current.push(t);
+                      });
+                    }}
+                    className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Volume2 className="h-3.5 w-3.5 text-sky-500" />
+                    {item.demoLabel}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Section 4: Accidentals & All 4 Time Signatures */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
             {/* Accidentals */}
-            <section className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
+            <section className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
               <div>
                 <h2 className="text-base font-bold text-slate-900 dark:text-white">
                   Accidentals (Black Keys &amp; Naturals)
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  These three symbols sit right in front of a notehead to shift pitch by one half-step.
+                  Sit right in front of a notehead to shift pitch for the rest of that measure.
                 </p>
               </div>
 
@@ -1594,11 +2071,11 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
                 {ESSENTIAL_SYMBOLS.map((sym) => (
                   <div
                     key={sym.id}
-                    className="py-3.5 first:pt-1 last:pb-0 flex items-center justify-between gap-4"
+                    className="py-3.5 first:pt-1 last:pb-0 flex items-center justify-between gap-3"
                   >
-                    <div className="flex items-start gap-3.5 min-w-0">
+                    <div className="flex items-start gap-3 min-w-0">
                       <span
-                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-100 dark:bg-slate-800 font-serif text-2xl font-bold text-slate-900 dark:text-white"
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 dark:bg-slate-800 font-serif text-2xl font-bold text-slate-900 dark:text-white"
                         aria-hidden="true"
                       >
                         {sym.glyph}
@@ -1616,141 +2093,312 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
                     <button
                       type="button"
                       onClick={() => playSymbolDemo(sym.demoMidis)}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Volume2 className="h-3.5 w-3.5 text-sky-500" />
-                      {sym.demoLabel}
+                      Hear
                     </button>
                   </div>
                 ))}
               </div>
             </section>
 
-            {/* Time Signatures */}
-            <section className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 flex flex-col justify-between gap-4">
-              <div className="space-y-4">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                    Time Signatures
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    The top number tells you how many beats fit inside each measure between barlines.
-                  </p>
-                </div>
+            {/* All 4 Time Signatures (4/4, 3/4, 2/4, 6/8) */}
+            <section className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Time Signatures (Simple &amp; 6/8 Compound Meter)
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Top number = beats per measure; bottom number = which note gets 1 beat (4 = quarter, 8 = eighth).
+                </p>
+              </div>
 
-                <div className="space-y-3">
-                  {(
-                    [
-                      {
-                        meter: '4/4' as const,
-                        title: '4/4 Common Time',
-                        desc: 'Count 1 – 2 – 3 – 4 (strong beat on 1). Used in most pop, classical, and beginner songs.',
-                      },
-                      {
-                        meter: '3/4' as const,
-                        title: '3/4 Waltz Time',
-                        desc: 'Count 1 – 2 – 3 (ONE–two–three). Used in waltzes like Happy Birthday and Minuet in G.',
-                      },
-                    ] as const
-                  ).map((m) => {
-                    const isPlaying = activeMeterDemo === m.meter;
-                    const beats = m.meter === '4/4' ? [1, 2, 3, 4] : [1, 2, 3];
-                    return (
-                      <div
-                        key={m.meter}
-                        className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5"
-                      >
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="flex items-center gap-3">
-                            <span className="font-mono text-xl font-bold leading-none text-sky-600 dark:text-sky-400 tabular-nums">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {TIME_SIGNATURES_GUIDE.map((m) => {
+                  const isPlaying = activeMeterDemo === m.meter;
+                  const beats = Array.from({ length: m.beatsPerBar }, (_, i) => i + 1);
+                  return (
+                    <div
+                      key={m.meter}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 flex flex-col justify-between gap-2.5"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-lg font-bold leading-none text-sky-600 dark:text-sky-400 tabular-nums">
                               {m.meter}
                             </span>
-                            <span className="text-sm font-bold text-slate-900 dark:text-white">
+                            <span className="text-xs font-bold text-slate-900 dark:text-white">
                               {m.title}
                             </span>
                           </div>
                           <button
                             type="button"
-                            onClick={() =>
-                              isPlaying ? stopRhythmDemo() : playMeterDemo(m.meter)
-                            }
-                            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold cursor-pointer ${
+                            onClick={() => (isPlaying ? stopRhythmDemo() : playMeterDemo(m))}
+                            className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold cursor-pointer ${
                               isPlaying
                                 ? 'border-sky-500 bg-sky-600 text-white'
                                 : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                             }`}
                           >
                             <Play className="h-3 w-3 fill-current" />
-                            {isPlaying ? 'Stop' : 'Feel Beat'}
+                            {isPlaying ? 'Stop' : 'Feel'}
                           </button>
                         </div>
-
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          {m.feelBadge}
+                        </div>
                         <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                           {m.desc}
                         </p>
-
-                        <div className="flex items-center gap-2 font-mono text-xs tabular-nums">
-                          {beats.map((b) => {
-                            const lit = isPlaying && activeBeatPulse === b;
-                            return (
-                              <span
-                                key={b}
-                                className={`inline-flex h-7 w-7 items-center justify-center rounded-md font-bold transition-colors ${
-                                  lit
-                                    ? 'bg-sky-600 text-white'
-                                    : b === 1
-                                      ? 'bg-slate-200 dark:bg-slate-800 text-slate-900 dark:text-white'
-                                      : 'bg-slate-100 dark:bg-slate-950 text-slate-500 dark:text-slate-400'
-                                }`}
-                              >
-                                {b}
-                              </span>
-                            );
-                          })}
-                        </div>
                       </div>
-                    );
-                  })}
-                </div>
+
+                      <div className="flex items-center gap-1.5 font-mono text-xs tabular-nums">
+                        {beats.map((b) => {
+                          const lit = isPlaying && activeBeatPulse === b;
+                          const strong = m.accentBeats.includes(b);
+                          return (
+                            <span
+                              key={b}
+                              className={`inline-flex h-6 w-6 items-center justify-center rounded-md font-bold transition-colors ${
+                                lit
+                                  ? 'bg-sky-600 text-white'
+                                  : strong
+                                    ? 'bg-slate-200 dark:bg-slate-800 text-slate-900 dark:text-white'
+                                    : 'bg-slate-100 dark:bg-slate-950 text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {b}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </section>
           </div>
 
-          {/* Section 3: Beginner Key Signatures */}
+          {/* Section 5: Interactive Score Roadmaps (Repeats, Voltas, D.C., D.S. al Coda, 8va) */}
           <section className="space-y-4">
             <div>
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                Key Signatures You’ll See in KeyStep
+                Score Navigation Roadmaps (Repeats, Endings, D.C., Coda &amp; 8va)
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                A sharp or flat right beside the clef applies automatically to every note of that letter in the entire song.
+                Tap <strong>Watch Path</strong> to see and hear the exact bar-jumping order used in real piano sheet music.
               </p>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {KEY_SIGNATURES_GUIDE.map((ks) => (
-                <div
-                  key={ks.id}
-                  className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col justify-between gap-4"
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {SCORE_ROADMAPS_GUIDE.map((rm) => {
+                const isRunning = activeRoadmapId === rm.id;
+                return (
+                  <div
+                    key={rm.id}
+                    className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3.5"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <div className="font-mono text-xs font-bold text-sky-600 dark:text-sky-400">
+                          {rm.symbol}
+                        </div>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
+                          {rm.name}
+                        </h3>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => (isRunning ? stopRhythmDemo() : playRoadmapWalkthrough(rm))}
+                        className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold shrink-0 cursor-pointer ${
+                          isRunning
+                            ? 'border-sky-500 bg-sky-600 text-white'
+                            : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Play className="h-3 w-3 fill-current" />
+                        {isRunning ? 'Walking…' : 'Watch Path'}
+                      </button>
+                    </div>
+
+                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {rm.plainRule}
+                    </p>
+
+                    <div className="flex items-center gap-1.5">
+                      {rm.bars.map((bar, bIdx) => {
+                        const lit = isRunning && activeRoadmapBarIdx === bIdx;
+                        return (
+                          <div
+                            key={`${rm.id}-${bIdx}`}
+                            className={`flex-1 rounded-lg border px-2 py-2 text-center transition-colors ${
+                              lit
+                                ? 'border-sky-500 bg-sky-600 text-white'
+                                : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            <div
+                              className={`font-mono text-[10px] font-bold h-3.5 ${
+                                lit ? 'text-sky-100' : 'text-amber-600 dark:text-amber-400'
+                              }`}
+                            >
+                              {bar.marker ?? ''}
+                            </div>
+                            <div className="text-[11px] font-semibold truncate">{bar.label}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Section 6: Dynamics, Articulations & Pedal Markings */}
+          <section className="space-y-4">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                Dynamics, Articulations &amp; Pedal Marks
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Volume, touch, and pedal markings written above and below the staff—tap each card to hear the exact expressive contrast.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              {DYNAMICS_ARTICULATION_GUIDE.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => playDynamicDemo(item.demo)}
+                  className="text-left rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col justify-between gap-3 hover:border-sky-500 transition-colors cursor-pointer"
                 >
                   <div>
-                    <div className="flex items-baseline justify-between gap-2">
-                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                        {ks.name}
-                      </h3>
-                      <span className="font-mono text-xs font-semibold text-sky-600 dark:text-sky-400">
-                        {ks.accidentalSummary}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-serif italic text-lg font-bold text-sky-600 dark:text-sky-400">
+                        {item.symbol}
                       </span>
+                      <Volume2 className="h-3.5 w-3.5 text-slate-400" />
                     </div>
-                    <p className="mt-2 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                      {ks.rule}
+                    <div className="mt-1 text-xs font-bold text-slate-900 dark:text-white">
+                      {item.italianName}
+                    </div>
+                    <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {item.meaning}
                     </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </section>
+
+          {/* Section 7: Complete Key Signatures Library + Sharp/Flat Order Shortcuts */}
+          <section className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                  All Key Signatures &amp; Instant-Reading Shortcuts
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Decode ANY piece of sheet music in 2 seconds using the Order of Sharps and Order of Flats.
+                </p>
+              </div>
+              <div className="inline-flex items-center gap-1 rounded-xl bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1 self-start">
+                {(
+                  [
+                    { id: 'all', label: 'All 11 Keys' },
+                    { id: 'sharp', label: 'Sharp Keys (♯)' },
+                    { id: 'flat', label: 'Flat Keys (♭)' },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setKeySigFilter(f.id)}
+                    className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                      keySigFilter === f.id
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Order of Sharps & Flats Cheat-Sheet */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Order of Sharps (♯)
+                  </h3>
+                  <span className="font-mono text-xs font-bold text-sky-600 dark:text-sky-400">
+                    {SHARP_ORDER_MNEMONIC.letters.join(' · ')}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  Mnemonic: <strong className="text-slate-900 dark:text-slate-200">“{SHARP_ORDER_MNEMONIC.phrase}”</strong>
+                </p>
+                <p className="text-xs text-sky-700 dark:text-sky-300 bg-sky-500/10 rounded-lg px-3 py-2">
+                  {SHARP_ORDER_MNEMONIC.shortcut}
+                </p>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Order of Flats (♭)
+                  </h3>
+                  <span className="font-mono text-xs font-bold text-amber-600 dark:text-amber-400">
+                    {FLAT_ORDER_MNEMONIC.letters.join(' · ')}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  Mnemonic: <strong className="text-slate-900 dark:text-slate-200">“{FLAT_ORDER_MNEMONIC.phrase}”</strong>
+                </p>
+                <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-500/10 rounded-lg px-3 py-2">
+                  {FLAT_ORDER_MNEMONIC.shortcut}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {KEY_SIGNATURES_GUIDE.filter(
+                (ks) => keySigFilter === 'all' || ks.kind === 'natural' || ks.kind === keySigFilter
+              ).map((ks) => (
+                <div
+                  key={ks.id}
+                  className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col justify-between gap-3.5"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                          {ks.name}
+                        </h3>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Relative: {ks.relativeMinor} ·{' '}
+                          <span className="font-mono font-semibold text-sky-600 dark:text-sky-400">
+                            {ks.accidentalSummary}
+                          </span>
+                        </div>
+                      </div>
+                      <KeySignatureMiniStaffSvg card={ks} />
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {ks.instantTrick}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">{ks.rule}</p>
                   </div>
 
                   <button
                     type="button"
                     onClick={() => playScalePreview(ks.scaleMidis)}
-                    className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                   >
                     <Volume2 className="h-3.5 w-3.5 text-sky-500" />
                     Hear {ks.name} Scale
@@ -1800,6 +2448,7 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
               >
                 {(
                   [
+                    { id: 'midi', label: 'MIDI Cable', icon: Cable },
                     { id: 'mic', label: 'Casio Mic', icon: Mic },
                     { id: 'keys', label: 'Piano Keys', icon: Piano },
                     { id: 'letters', label: 'Letters C–B', icon: Keyboard },
@@ -1810,14 +2459,26 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
                     <button
                       key={mode.id}
                       type="button"
-                      onClick={() => setQuizInputMode(mode.id)}
+                      onClick={() => {
+                        setQuizInputMode(mode.id);
+                        if (mode.id === 'midi' && midiState.status !== 'connected') {
+                          void connectMidi();
+                        }
+                      }}
                       className={`inline-flex min-h-[38px] items-center gap-1.5 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         quizInputMode === mode.id
                           ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
                           : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                       }`}
                     >
-                      <Icon className="h-3.5 w-3.5 text-sky-500" aria-hidden="true" />
+                      <Icon
+                        className={`h-3.5 w-3.5 ${
+                          mode.id === 'midi' && midiState.hasHardwareDevice
+                            ? 'text-emerald-500'
+                            : 'text-sky-500'
+                        }`}
+                        aria-hidden="true"
+                      />
                       {mode.label}
                     </button>
                   );
@@ -1864,7 +2525,7 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
                   {endlessMode ? 'Endless Mode' : `${ROUND_LENGTH}-Note Round`}
                 </button>
 
-                {quizInputMode === 'keys' && (
+                {(quizInputMode === 'keys' || quizInputMode === 'midi') && (
                   <button
                     type="button"
                     onClick={() => setShowQuizKeyLabels((v) => !v)}
@@ -2074,6 +2735,73 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
                     </div>
                   </div>
 
+                  {/* INPUT MODE 0: USB-MIDI Cable (Roland UM-ONE mk2 -> CTK-551 MIDI OUT) */}
+                  {quizInputMode === 'midi' && (
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5">
+                          <Cable
+                            className={`h-4 w-4 ${
+                              midiState.hasHardwareDevice ? 'text-emerald-500' : 'text-amber-500'
+                            }`}
+                          />
+                          {midiState.hasHardwareDevice
+                            ? `MIDI Active · ${midiState.primaryDeviceName ?? 'USB-MIDI'}`
+                            : !midiState.supported
+                              ? 'Web MIDI unsupported in this browser (use Chrome/Edge)'
+                              : 'Waiting for Roland UM-ONE mk2 / USB-MIDI'}
+                        </span>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSynthMonitor(!midiState.synthMonitorEnabled)}
+                            title="Play app piano sound when pressing physical MIDI keys (useful for headphones)"
+                            className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold cursor-pointer ${
+                              midiState.synthMonitorEnabled
+                                ? 'border-sky-500 bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            <Headphones className="h-3.5 w-3.5" />
+                            Synth {midiState.synthMonitorEnabled ? 'On' : 'Off'}
+                          </button>
+
+                          {!midiState.hasHardwareDevice && midiState.supported && (
+                            <button
+                              type="button"
+                              onClick={() => void connectMidi()}
+                              className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-sky-600 px-2.5 text-[11px] font-semibold text-white hover:bg-sky-500 cursor-pointer"
+                            >
+                              Scan MIDI
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {midiState.errorMessage ? (
+                        <p className="text-xs text-rose-600 dark:text-rose-400">
+                          {midiState.errorMessage}
+                        </p>
+                      ) : midiState.hasHardwareDevice ? (
+                        <div className="flex items-center justify-between gap-3 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                          <span>
+                            Last MIDI key:{' '}
+                            <strong className="text-slate-900 dark:text-white">
+                              {midiState.lastNoteOn
+                                ? `${midiToNoteName(midiState.lastNoteOn.midi)} (${midiState.lastNoteOn.dynamicLabel} · vel ${midiState.lastNoteOn.velocity})`
+                                : 'Press the matching key on your CTK-551'}
+                            </strong>
+                          </span>
+                        </div>
+                      ) : (
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Plug the UM-ONE’s <strong>TO MIDI OUT</strong> DIN plug into your Casio CTK-551’s rear <strong>MIDI OUT</strong> jack.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
                   {/* INPUT MODE A: Casio CTK-551 Microphone */}
                   {quizInputMode === 'mic' && (
                     <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
@@ -2189,11 +2917,15 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
                 </div>
               </div>
 
-              {/* INPUT MODE C: Interactive Zoomed Casio Keyboard below Flashcard */}
-              {quizInputMode === 'keys' && (
+              {/* INPUT MODE C / MIDI MIRROR: Interactive Zoomed Casio Keyboard below Flashcard */}
+              {(quizInputMode === 'keys' || quizInputMode === 'midi') && (
                 <div className="pt-2 space-y-2">
                   <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                    <span>Tap the exact key matching the note on the staff</span>
+                    <span>
+                      {quizInputMode === 'midi'
+                        ? 'Play the matching key on your Casio CTK-551 (or tap a key below)'
+                        : 'Tap the exact key matching the note on the staff'}
+                    </span>
                     <span className="font-mono tabular-nums">
                       {activeDeck.rangeText}
                     </span>
@@ -2213,9 +2945,9 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
                           : []
                       }
                       matchedMidis={quizFeedback.kind === 'correct' ? [currentCard.midi] : []}
-                      detectedMidi={null}
+                      detectedMidi={midiState.lastNoteOn?.midi ?? null}
                       isWrongPitch={quizFeedback.kind === 'wrong'}
-                      pressedMidis={pressedMidis}
+                      pressedMidis={combinedPressedMidis}
                       showNoteNames={showQuizKeyLabels}
                       onKeyPress={(midi) => {
                         setPressedMidis([midi]);
@@ -2228,6 +2960,8 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
               )}
             </div>
           )}
+        </div>
+      )}
         </div>
       )}
     </div>

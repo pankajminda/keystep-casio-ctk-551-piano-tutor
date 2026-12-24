@@ -1,0 +1,144 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidLearnerSync(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'displayName',
+          'streakDays',
+          'lastPracticeDate',
+          'totalMinutesPracticed',
+          'dailyGoalMinutes',
+          'drillsCompleted',
+          'calibration',
+          'progress',
+          'dailyMinutesByDate',
+          'trinity',
+          'guidedPath',
+          'schemaVersion',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'displayName',
+          'streakDays',
+          'lastPracticeDate',
+          'totalMinutesPracticed',
+          'dailyGoalMinutes',
+          'drillsCompleted',
+          'calibration',
+          'progress',
+          'dailyMinutesByDate',
+          'trinity',
+          'guidedPath',
+          'schemaVersion',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId.size() >= 1 &&
+        data.ownerId.size() <= 128 &&
+        data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.displayName is string &&
+        data.displayName.size() <= 100 &&
+        data.streakDays is number &&
+        data.streakDays >= 0 &&
+        data.streakDays <= 10000 &&
+        data.lastPracticeDate is string &&
+        data.lastPracticeDate.size() <= 20 &&
+        data.totalMinutesPracticed is number &&
+        data.totalMinutesPracticed >= 0 &&
+        data.totalMinutesPracticed <= 1000000 &&
+        data.dailyGoalMinutes is number &&
+        data.dailyGoalMinutes >= 5 &&
+        data.dailyGoalMinutes <= 120 &&
+        data.drillsCompleted is number &&
+        data.drillsCompleted >= 0 &&
+        data.drillsCompleted <= 1000000 &&
+        data.calibration is map &&
+        data.calibration.size() <= 20 &&
+        data.progress is map &&
+        data.progress.size() <= 300 &&
+        data.dailyMinutesByDate is map &&
+        data.dailyMinutesByDate.size() <= 400 &&
+        data.trinity is map &&
+        data.trinity.size() <= 10 &&
+        data.guidedPath is map &&
+        data.guidedPath.size() <= 10 &&
+        data.schemaVersion is number &&
+        data.schemaVersion == 1 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /learnerSync/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidLearnerSync(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidLearnerSync(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'streakDays',
+          'lastPracticeDate',
+          'totalMinutesPracticed',
+          'dailyGoalMinutes',
+          'drillsCompleted',
+          'calibration',
+          'progress',
+          'dailyMinutesByDate',
+          'trinity',
+          'guidedPath',
+          'schemaVersion',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+    }
+  }
+}

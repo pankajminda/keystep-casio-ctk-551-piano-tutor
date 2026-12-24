@@ -48,6 +48,10 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
+          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [
             {
@@ -71,6 +75,34 @@ export default defineConfig(() => {
                 cacheName: 'gstatic-fonts-cache',
                 expiration: {
                   maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/samples\/(harmonium|piano)\/.*\.mp3$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'instrument-samples-cache',
+                expiration: {
+                  maxEntries: 48,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/(models\/basic-pitch\/.*|audio\/pitch-worklet\.js)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'audio-ml-engine-cache',
+                expiration: {
+                  maxEntries: 16,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
                 },
                 cacheableResponse: {

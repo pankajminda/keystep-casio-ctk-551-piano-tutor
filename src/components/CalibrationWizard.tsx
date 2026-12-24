@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { pianoSynth } from '../audio/pianoSynth';
-import { pitchEngine } from '../audio/pitchEngine';
+import { MicEngineStatusSnapshot, pitchEngine } from '../audio/pitchEngine';
 import { CalibrationProfile, DetectedPitchFrame } from '../types/music';
 import { MIDDLE_C_MIDI } from '../utils/musicTheory';
 
@@ -39,7 +39,12 @@ export const CalibrationWizard: React.FC<CalibrationWizardProps> = ({
   const [transposeSemitones, setTransposeSemitones] = useState(profile.transposeSemitones);
   const [liveFrame, setLiveFrame] = useState<DetectedPitchFrame | null>(null);
   const [verifiedC4, setVerifiedC4] = useState(profile.verifiedMiddleC);
+  const [micEngineStatus, setMicEngineStatus] = useState<MicEngineStatusSnapshot>(() =>
+    pitchEngine.getStatusSnapshot()
+  );
   const c4HoldFramesRef = useRef(0);
+
+  useEffect(() => pitchEngine.subscribeEngineStatus(setMicEngineStatus), []);
 
   useEffect(() => {
     pitchEngine.setTransposeSemitones(transposeSemitones);
@@ -242,6 +247,53 @@ export const CalibrationWizard: React.FC<CalibrationWizardProps> = ({
                       Keep the phone microphone unobstructed and facing the keyboard speakers.
                     </p>
                   </div>
+                </div>
+              </div>
+
+              {/* Recognition Engine Choice */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                    Live Recognition Engine
+                  </span>
+                  {micEngineStatus.mode === 'neural-hybrid' &&
+                    micEngineStatus.neuralStatus === 'loading' && (
+                      <span className="text-sky-600 dark:text-sky-400 font-medium">
+                        Loading 896 KB model…
+                      </span>
+                    )}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => pitchEngine.setEngineMode('cqt-worklet')}
+                    aria-pressed={micEngineStatus.mode === 'cqt-worklet'}
+                    className={`rounded-xl border p-2.5 text-left transition-colors cursor-pointer ${
+                      micEngineStatus.mode === 'cqt-worklet'
+                        ? 'border-sky-500 bg-sky-500/10 text-slate-900 dark:text-white'
+                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">Fast CQT</div>
+                    <div className="mt-0.5 text-[11px] opacity-80">
+                      10ms AudioWorklet · Instant offline
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => pitchEngine.setEngineMode('neural-hybrid')}
+                    aria-pressed={micEngineStatus.mode === 'neural-hybrid'}
+                    className={`rounded-xl border p-2.5 text-left transition-colors cursor-pointer ${
+                      micEngineStatus.mode === 'neural-hybrid'
+                        ? 'border-sky-500 bg-sky-500/10 text-slate-900 dark:text-white'
+                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">AI Polyphonic</div>
+                    <div className="mt-0.5 text-[11px] opacity-80">
+                      Basic Pitch neural · Dense chords
+                    </div>
+                  </button>
                 </div>
               </div>
 

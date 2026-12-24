@@ -276,13 +276,16 @@ export interface LessonCTKSetup {
 export function getLessonCTKSetup(lesson: Lesson): LessonCTKSetup {
   const isBeginnerStage = lesson.stageId <= 2;
   const isWaltz = lesson.timeSignature[0] === 3;
-  const isPopOrChordStage = lesson.stageId === 4 || lesson.stageId === 7;
+  const isBollywood = lesson.stageId === 8;
+  const isPopOrChordStage = lesson.stageId === 4 || lesson.stageId === 7 || isBollywood;
   const isClassical = lesson.stageId === 6;
 
   const suggestedRhythm = isWaltz
-    ? 'Optional after Wait Mode: Waltz 3/4 Rhythm'
+    ? isBollywood
+      ? 'Optional after Note Wait: Dadra / Waltz 3/4 Rhythm'
+      : 'Optional after Note Wait: Waltz 3/4 Rhythm'
     : isPopOrChordStage
-      ? 'Optional after Wait Mode: 8-Beat Pop or Ballad Rhythm'
+      ? 'Optional after Note Wait: 8-Beat Pop or Ballad Rhythm'
       : null;
 
   return {
@@ -294,11 +297,13 @@ export function getLessonCTKSetup(lesson: Lesson): LessonCTKSetup {
     transpose: '00 (Standard C)',
     quickTip: isBeginnerStage
       ? 'Turn Touch Response OFF while finding keys so even light beginner taps register cleanly on the microphone.'
-      : isClassical
-        ? 'Turn Touch Response ON to shape soft (p) and loud (f) phrases; keep Rhythm OFF during mic tracking.'
-        : isPopOrChordStage
-          ? 'Master the notes in NORMAL mode first, then switch MODE to FINGERED with a backing rhythm to jam!'
-          : 'Keep Tone 00 (Grand Piano) and Transpose 00 selected for fastest single-note and chord tracking.',
+      : isBollywood
+        ? 'Learn the melody in Tone 00 (Grand Piano) first; for free jamming, Bollywood hooks also shine on Tone 04 (E. Piano) or Harmonium/Reed tones!'
+        : isClassical
+          ? 'Turn Touch Response ON to shape soft (p) and loud (f) phrases; keep Rhythm OFF during mic tracking.'
+          : isPopOrChordStage
+            ? 'Master the notes in NORMAL mode first, then switch MODE to FINGERED with a backing rhythm to jam!'
+            : 'Keep Tone 00 (Grand Piano) and Transpose 00 selected for fastest single-note and chord tracking.',
   };
 }
 
@@ -379,6 +384,19 @@ export interface CTKManualGuideStep {
 }
 
 export const CTK551_MANUAL_GUIDES: CTKManualGuideStep[] = [
+  {
+    id: 'usb-midi-um-one',
+    title: 'Connect USB-MIDI Cable (Roland UM-ONE mk2)',
+    panelButtons: 'Rear MIDI OUT / IN  ·  MODE = NORMAL  ·  TRANSPOSE/TUNE/MIDI',
+    category: 'Core Setup',
+    summary: 'Get 100% accurate digital key, chord, velocity, sustain pedal, and pitch-bend capture with zero room-noise interference.',
+    steps: [
+      'Plug the UM-ONE cable labeled "TO MIDI OUT" into your Casio CTK-551’s rear MIDI OUT port (and optionally "TO MIDI IN" into MIDI IN).',
+      'Set the small side switch on the Roland UM-ONE mk2 to TAB for Android, iPad, iPhone, or driverless class-compliant USB-MIDI (unplug, flip to TAB, then replug). Use COMP only on Windows/Mac if Roland drivers are installed.',
+      'Set the CTK-551 MODE switch to NORMAL so left-hand keys (C2–F#3) transmit raw notes instead of auto-accompaniment chords.',
+      'Open KeyStep directly in Chrome (on Android, connect via a USB-C OTG adapter and turn ON OTG Connection in Settings if required)—KeyStep auto-detects "UM-ONE" and switches every lesson, flashcard, and drill to MIDI automatically!',
+    ],
+  },
   {
     id: 'touch-response',
     title: 'Toggle Touch Response (Velocity Sensitivity)',

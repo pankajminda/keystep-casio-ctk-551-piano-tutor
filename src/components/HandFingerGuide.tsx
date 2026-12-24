@@ -125,7 +125,7 @@ const SingleHandSVG: React.FC<{
     <div className="flex flex-col items-center">
       <svg
         viewBox="0 0 160 114"
-        className={compact ? 'h-14 w-auto' : 'h-[76px] sm:h-[86px] w-auto'}
+        className={compact ? 'h-11 w-auto' : 'h-[76px] sm:h-[86px] w-auto'}
         role="img"
         aria-label={`${isRight ? 'Right' : 'Left'} hand finger guide: ${
           activeNotes.length > 0

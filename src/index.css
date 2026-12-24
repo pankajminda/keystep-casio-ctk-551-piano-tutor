@@ -1,6 +1,6 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
-@custom-variant landscape-phone (@media (orientation: landscape) and (max-height: 520px));
+@custom-variant landscape-phone (@media (orientation: landscape) and (max-height: 540px));
 
 @theme {
   --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
@@ -43,11 +43,257 @@
   background: rgba(100, 116, 139, 0.45);
 }
 
-.pb-safe {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+/* Joyful kid-friendly musical hit, streak & celebration animations */
+@keyframes key-sparkle-pop {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) translate(0, 0) scale(0.45) rotate(0deg);
+  }
+  55% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) translate(var(--dx, 0px), var(--dy, -44px)) scale(1.15) rotate(var(--rot, 140deg));
+  }
 }
 
-.px-safe {
-  padding-left: env(safe-area-inset-left, 0px);
-  padding-right: env(safe-area-inset-right, 0px);
+@keyframes key-ring-pulse {
+  0% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scale(0.35);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(2.4);
+  }
+}
+
+@keyframes float-up-pop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.65);
+  }
+  22% {
+    opacity: 1;
+    transform: translate(-50%, -14px) scale(1.12);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -52px) scale(0.95);
+  }
+}
+
+@keyframes target-bob {
+  0%, 100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-3px) scale(1.06);
+  }
+}
+
+@keyframes hitline-flash {
+  0% {
+    opacity: 1;
+    transform: scaleY(2.6);
+    background-color: #34d399;
+    box-shadow: 0 0 18px rgba(52, 211, 153, 0.95);
+  }
+  100% {
+    opacity: 0.9;
+    transform: scaleY(1);
+  }
+}
+
+@keyframes lane-hit-splash {
+  0% {
+    opacity: 0.9;
+    transform: scaleY(0.25);
+  }
+  40% {
+    opacity: 0.85;
+    transform: scaleY(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleY(1.25);
+  }
+}
+
+@keyframes streak-pop {
+  0% {
+    transform: scale(0.75);
+  }
+  55% {
+    transform: scale(1.14);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes milestone-pop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 10px) scale(0.72);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -2px) scale(1.08);
+  }
+  30% {
+    transform: translate(-50%, 0) scale(1);
+  }
+  80% {
+    opacity: 1;
+    transform: translate(-50%, -4px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -16px) scale(0.95);
+  }
+}
+
+@keyframes star-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.2) rotate(-28deg);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.28) rotate(8deg);
+  }
+  82% {
+    transform: scale(0.92) rotate(-3deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes confetti-fall {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -18px, 0) rotate(0deg);
+  }
+  12% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--drift, 24px), 105vh, 0) rotate(var(--spin, 520deg));
+  }
+}
+
+@keyframes modal-pop-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.9) translateY(12px);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.02) translateY(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes gentle-wiggle {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-2.5px);
+  }
+  75% {
+    transform: translateX(2.5px);
+  }
+}
+
+@layer utilities {
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .px-safe {
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+
+  .px-safe-modal {
+    padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
+    padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
+  }
+
+  .animate-key-sparkle {
+    animation: key-sparkle-pop 640ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  .animate-key-ring {
+    animation: key-ring-pulse 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  .animate-float-up-pop {
+    animation: float-up-pop 680ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  .animate-target-bob {
+    animation: target-bob 1.35s ease-in-out infinite;
+  }
+
+  .animate-hitline-flash {
+    animation: hitline-flash 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  .animate-lane-hit-splash {
+    animation: lane-hit-splash 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  .animate-streak-pop {
+    animation: streak-pop 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  .animate-milestone-pop {
+    animation: milestone-pop 1450ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  .animate-star-pop {
+    animation: star-pop 560ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  }
+
+  .animate-confetti-fall {
+    animation: confetti-fall var(--dur, 2.8s) cubic-bezier(0.22, 0.61, 0.36, 1) var(--delay, 0s) infinite;
+  }
+
+  .animate-modal-pop-in {
+    animation: modal-pop-in 380ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  }
+
+  .animate-gentle-wiggle {
+    animation: gentle-wiggle 220ms ease-in-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-key-sparkle,
+  .animate-key-ring,
+  .animate-float-up-pop,
+  .animate-target-bob,
+  .animate-hitline-flash,
+  .animate-lane-hit-splash,
+  .animate-streak-pop,
+  .animate-milestone-pop,
+  .animate-star-pop,
+  .animate-confetti-fall,
+  .animate-modal-pop-in,
+  .animate-gentle-wiggle {
+    animation: none !important;
+  }
 }
