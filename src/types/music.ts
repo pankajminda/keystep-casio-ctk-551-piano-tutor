@@ -207,6 +207,10 @@ export interface LessonProgress {
   tierStars?: Partial<Record<LessonDifficulty, 0 | 1 | 2 | 3>>;
   /** Best accuracy earned per difficulty tier */
   tierAccuracy?: Partial<Record<LessonDifficulty, number>>;
+  /** Best accuracy achieved in timed Play Mode (used for Unit Checkpoints) */
+  timedBestAccuracy?: number;
+  /** True once a Unit Checkpoint threshold (>=90% in timed Play Mode) has been cleared */
+  checkpointPassed?: boolean;
 }
 
 export interface GuidedPathState {

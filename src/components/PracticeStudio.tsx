@@ -130,7 +130,8 @@ interface PracticeStudioProps {
     accuracy: number,
     trickyMeasures: number[],
     elapsedMinutes: number,
-    difficultyTier?: LessonDifficulty
+    difficultyTier?: LessonDifficulty,
+    playMode?: PlayMode
   ) => void;
   onChangeGuideMode?: (mode: GuideMode) => void;
   onChangePlayMode?: (mode: PlayMode) => void;
@@ -144,6 +145,7 @@ interface PracticeStudioProps {
   saPitchClass?: number;
   onChangeSaPitchClass?: (saPitchClass: number) => void;
   examMode?: boolean;
+  checkpointMode?: boolean;
   rescueSourceLesson?: {
     lesson: Lesson;
     measures: number[];
@@ -261,6 +263,7 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   saPitchClass = 1,
   onChangeSaPitchClass,
   examMode = false,
+  checkpointMode = false,
   rescueSourceLesson = null,
   onLaunchRescueDrill,
   onReturnFromRescue,
@@ -315,7 +318,14 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   }, [tanpuraOn, saPitchClass, tanpuraMode]);
 
   const [visualMode, setVisualMode] = useState<GuideMode>(initialGuideMode);
-  const [practiceMode, setPracticeMode] = useState<PlayMode>(initialPlayMode);
+  const [practiceMode, setPracticeMode] = useState<PlayMode>(
+    checkpointMode ? 'practice' : initialPlayMode
+  );
+  useEffect(() => {
+    if (checkpointMode) {
+      setPracticeMode('practice');
+    }
+  }, [baseLesson.id, checkpointMode]);
   const [inputSource, setInputSource] = useState<InputSource>(initialInputSource);
   const [handFilter, setHandFilter] = useState<HandFilter>(() => {
     if (
@@ -1089,7 +1099,8 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
       accuracy,
       tricky,
       elapsedMinutes,
-      lesson.isDrill ? undefined : selectedDifficulty
+      lesson.isDrill ? undefined : selectedDifficulty,
+      practiceMode
     );
   }, [
     baseLesson.stageId,
@@ -1103,6 +1114,7 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
     lesson.steps,
     masteryStage,
     onLessonComplete,
+    practiceMode,
     selectedDifficulty,
   ]);
 
@@ -1159,7 +1171,8 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
       accuracy,
       tricky,
       elapsedMinutes,
-      lesson.isDrill ? undefined : selectedDifficulty
+      lesson.isDrill ? undefined : selectedDifficulty,
+      practiceMode
     );
   }, [
     canonicalLessonId,
@@ -1167,6 +1180,7 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
     lesson.isDrill,
     lesson.steps,
     onLessonComplete,
+    practiceMode,
     selectedDifficulty,
   ]);
 
@@ -5794,6 +5808,25 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
                       {completionSummary.examBand === 'Retry'
                         ? 'Stage Exam: Score ≥ 80% to certify'
                         : `Stage ${baseLesson.stageId} Certified · ${completionSummary.examBand}!`}
+                    </span>
+                  </div>
+                )}
+
+                {checkpointMode && (
+                  <div
+                    className={`mt-1.5 inline-flex items-center gap-1.5 text-xs font-semibold ${
+                      practiceMode === 'practice' && completionSummary.accuracy >= 90
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    <Award className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {practiceMode === 'practice' && completionSummary.accuracy >= 90
+                        ? 'Unit Checkpoint Cleared!'
+                        : practiceMode !== 'practice'
+                          ? 'Checkpoint needs ≥90% in Practice (timed) mode'
+                          : 'Unit Checkpoint: Score ≥90% in time to master'}
                     </span>
                   </div>
                 )}

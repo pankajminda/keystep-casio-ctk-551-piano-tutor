@@ -150,6 +150,10 @@ function sanitizeStoreForCloud(store: LearnerStore, user: User) {
       trickyMeasures: Array.isArray(v.trickyMeasures) ? v.trickyMeasures.slice(0, 20) : [],
       ...(v.tierStars ? { tierStars: v.tierStars } : {}),
       ...(v.tierAccuracy ? { tierAccuracy: v.tierAccuracy } : {}),
+      ...(typeof v.timedBestAccuracy === 'number' && v.timedBestAccuracy > 0
+        ? { timedBestAccuracy: Math.max(0, Math.min(100, Math.round(v.timedBestAccuracy))) }
+        : {}),
+      ...(v.checkpointPassed ? { checkpointPassed: true } : {}),
     };
   }
 

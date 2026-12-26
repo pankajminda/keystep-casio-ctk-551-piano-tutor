@@ -5,6 +5,7 @@ import {
   BookOpen,
   Cable,
   CheckCircle2,
+  Clock,
   Eye,
   Headphones,
   HelpCircle,
@@ -62,11 +63,25 @@ import {
 } from '../utils/musicTheory';
 import { BhatkhandeLipiAcademy } from './BhatkhandeLipiAcademy';
 import { CasioKeyboard } from './CasioKeyboard';
+import { KeySignatureDrill } from './KeySignatureDrill';
 import { SightReadingPhraseTrainer } from './SightReadingPhraseTrainer';
+import { SpotWrongNoteDrill } from './SpotWrongNoteDrill';
 import { WesternReadingCourseView } from './WesternReadingCourseView';
+import {
+  buildRecallForecast,
+  countDueItems,
+  HESITATION_MS,
+  loadRecallMemory,
+  makeNoteRecallKey,
+  pickWeightedItem,
+  RecallMemoryMap,
+  recordRecallAttempt,
+} from '../utils/noteRecallMemory';
 
 type AcademyTradition = 'western' | 'indian';
 type TrainerTab = 'course' | 'explorer' | 'rhythm' | 'phrases' | 'flashcards';
+type FlashcardSubMode = 'notes' | 'keysigs' | 'spotter';
+type FlashcardSessionMode = 'round10' | 'sprint3m' | 'endless';
 type ExplorerClefView = 'treble' | 'bass' | 'grand';
 type ExplorerFilter = 'all' | 'line' | 'space' | 'landmark';
 type QuizInputMode = 'midi' | 'mic' | 'keys' | 'letters';
@@ -104,6 +119,64 @@ function saveFlashcardStats(stats: FlashcardStats): void {
   } catch {
     // Ignore quota errors
   }
+}
+
+const SPRINT_DURATION_SEC = 180;
+
+function formatSprintTimer(sec: number): string {
+  const clamped = Math.max(0, Math.floor(sec));
+  const m = Math.floor(clamped / 60);
+  const s = clamped % 60;
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
+
+/**
+ * Returns a non-spoiling landmark clue for the current flashcard note.
+ */
+function buildNonSpoilingNoteHint(card: FlashcardItem, info?: StaffNoteInfo): string {
+  const step = midiToDiatonicStep(card.midi, card.preferFlat);
+  const anchors =
+    card.clef === 'treble'
+      ? [
+          { step: 28, name: 'Middle C (ledger below)' },
+          { step: 32, name: 'Treble G (2nd line)' },
+          { step: 35, name: 'Treble C5 (3rd space)' },
+          { step: 38, name: 'Treble F5 (top line)' },
+        ]
+      : [
+          { step: 18, name: 'Bass G2 (bottom line)' },
+          { step: 21, name: 'Bass C3 (2nd space)' },
+          { step: 24, name: 'Bass F3 (4th line)' },
+          { step: 28, name: 'Middle C (ledger above)' },
+        ];
+
+  let nearest = anchors[0];
+  let bestDiff = Infinity;
+  for (const a of anchors) {
+    const d = Math.abs(step - a.step);
+    if (d < bestDiff) {
+      bestDiff = d;
+      nearest = a;
+    }
+  }
+
+  const posText = info?.positionLabel ?? 'staff position';
+  if (bestDiff === 0) {
+    if (card.midi === 60) {
+      return `${posText} · Landmark bridge note sitting on its own ledger line between both staves.`;
+    }
+    if (card.clef === 'treble' && card.midi === 67) {
+      return `${posText} · The Treble Clef spiral curls right around this line.`;
+    }
+    if (card.clef === 'bass' && card.midi === 53) {
+      return `${posText} · The two Bass Clef dots frame this exact line.`;
+    }
+    return `${posText} · Core anchor landmark on the ${card.clef} staff.`;
+  }
+
+  const dir = step > nearest.step ? 'above' : 'below';
+  const stepWord = bestDiff === 1 ? '1 step' : `${bestDiff} steps`;
+  return `${posText} · Count ${stepWord} ${dir} ${nearest.name}.`;
 }
 
 // Staff Y-coordinate helpers matching standard 5-line engraving geometry
@@ -336,15 +409,19 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
   const [keySigFilter, setKeySigFilter] = useState<'all' | 'sharp' | 'flat'>('all');
   const rhythmTimersRef = useRef<number[]>([]);
 
-  // --- Tab 3: Note Flashcard Trainer state ---
+  // --- Tab 5: Note Flashcard & Recall Drills state ---
+  const [flashcardSubMode, setFlashcardSubMode] = useState<FlashcardSubMode>('notes');
   const [deckId, setDeckId] = useState<FlashcardDeckId>('treble5');
   const [includeAccidentals, setIncludeAccidentals] = useState(false);
   const [quizInputMode, setQuizInputMode] = useState<QuizInputMode>('keys');
-  const [endlessMode, setEndlessMode] = useState(false);
+  const [sessionMode, setSessionMode] = useState<FlashcardSessionMode>('round10');
+  const [sprintSecondsLeft, setSprintSecondsLeft] = useState(SPRINT_DURATION_SEC);
   const [showLandmarkHint, setShowLandmarkHint] = useState(false);
+  const [cardHintRevealed, setCardHintRevealed] = useState(false);
   const [showQuizKeyLabels, setShowQuizKeyLabels] = useState(false);
 
   const [quizStats, setQuizStats] = useState<FlashcardStats>(() => loadFlashcardStats());
+  const [recallMap, setRecallMap] = useState<RecallMemoryMap>(() => loadRecallMemory());
   const [customReviewPool, setCustomReviewPool] = useState<FlashcardItem[] | null>(null);
   const [currentCard, setCurrentCard] = useState<FlashcardItem>({ midi: 64, clef: 'treble' });
   const [cardStartedAt, setCardStartedAt] = useState<number>(() => Date.now());
@@ -352,8 +429,11 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
   const [roundCorrect, setRoundCorrect] = useState(0);
   const [roundAttempts, setRoundAttempts] = useState(0);
   const [streak, setStreak] = useState(0);
+  const [bestSessionStreak, setBestSessionStreak] = useState(0);
   const [responseTimesMs, setResponseTimesMs] = useState<number[]>([]);
   const [missedCards, setMissedCards] = useState<FlashcardItem[]>([]);
+  const [slowCards, setSlowCards] = useState<FlashcardItem[]>([]);
+  const [slowMsByKey, setSlowMsByKey] = useState<Record<string, number>>({});
   const [roundComplete, setRoundComplete] = useState(false);
   const [hadMissOnCurrentCard, setHadMissOnCurrentCard] = useState(false);
   const [quizFeedback, setQuizFeedback] = useState<{
@@ -660,24 +740,26 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
   }, [activeDeck, includeAccidentals, customReviewPool]);
 
   const pickNextCard = useCallback(
-    (pool: FlashcardItem[], prev?: FlashcardItem): FlashcardItem => {
+    (pool: FlashcardItem[], map: RecallMemoryMap, prev?: FlashcardItem): FlashcardItem => {
       if (pool.length === 0) return { midi: 60, clef: 'treble' };
-      if (pool.length === 1) return pool[0];
-      const candidates = pool.filter(
-        (c) => !(prev && c.midi === prev.midi && c.clef === prev.clef)
+      const prevKey = prev ? makeNoteRecallKey(prev.clef, prev.midi) : undefined;
+      return pickWeightedItem(
+        pool,
+        (c) => makeNoteRecallKey(c.clef, c.midi),
+        map,
+        prevKey
       );
-      const list = candidates.length > 0 ? candidates : pool;
-      return list[Math.floor(Math.random() * list.length)];
     },
     []
   );
 
   const startFreshRound = useCallback(
-    (overridePool?: FlashcardItem[] | null) => {
+    (overridePool?: FlashcardItem[] | null, nextSessionMode?: FlashcardSessionMode) => {
       if (quizAdvanceTimerRef.current) {
         window.clearTimeout(quizAdvanceTimerRef.current);
         quizAdvanceTimerRef.current = null;
       }
+      const effectiveMode = nextSessionMode ?? sessionMode;
       const nextReview = overridePool === undefined ? null : overridePool;
       setCustomReviewPool(nextReview);
       const effectivePool =
@@ -686,15 +768,22 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
           : includeAccidentals
             ? [...activeDeck.notes, ...activeDeck.accidentals]
             : activeDeck.notes;
-      const first = pickNextCard(effectivePool);
+      const latestMap = loadRecallMemory();
+      setRecallMap(latestMap);
+      const first = pickNextCard(effectivePool, latestMap);
       setCurrentCard(first);
       setCardStartedAt(Date.now());
+      setCardHintRevealed(false);
       setRoundIndex(0);
       setRoundCorrect(0);
       setRoundAttempts(0);
       setStreak(0);
+      setBestSessionStreak(0);
       setResponseTimesMs([]);
       setMissedCards([]);
+      setSlowCards([]);
+      setSlowMsByKey({});
+      setSprintSecondsLeft(SPRINT_DURATION_SEC);
       setRoundComplete(false);
       setHadMissOnCurrentCard(false);
       quizReleasedRef.current = true;
@@ -702,22 +791,51 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
       setQuizFeedback({
         kind: 'idle',
         message:
-          quizInputMode === 'midi'
-            ? 'Play this note on your MIDI-connected Casio CTK-551'
-            : quizInputMode === 'mic'
-              ? 'Play this note on your Casio CTK-551'
-              : quizInputMode === 'keys'
-                ? 'Tap the matching key on the keyboard below'
-                : 'Tap the note letter name below',
+          effectiveMode === 'sprint3m'
+            ? '3-Minute Sprint live — read as many notes cleanly as you can!'
+            : quizInputMode === 'midi'
+              ? 'Play this note on your MIDI-connected Casio CTK-551'
+              : quizInputMode === 'mic'
+                ? 'Play this note on your Casio CTK-551'
+                : quizInputMode === 'keys'
+                  ? 'Tap the matching key on the keyboard below'
+                  : 'Tap the note letter name below',
       });
     },
-    [activeDeck, includeAccidentals, pickNextCard, quizInputMode]
+    [activeDeck, includeAccidentals, pickNextCard, quizInputMode, sessionMode]
   );
 
   // Reset card cleanly when deck or accidentals toggle changes
   useEffect(() => {
     startFreshRound(null);
   }, [deckId, includeAccidentals]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Live countdown timer for 3-Minute Recall Sprint
+  useEffect(() => {
+    if (
+      activeTab !== 'flashcards' ||
+      flashcardSubMode !== 'notes' ||
+      sessionMode !== 'sprint3m' ||
+      roundComplete
+    ) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      setSprintSecondsLeft((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(id);
+          setRoundComplete(true);
+          if (onLogPracticeTime) {
+            const mins = (Date.now() - quizSessionStartRef.current) / 60000;
+            if (mins >= 0.15) onLogPracticeTime(mins);
+          }
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [activeTab, flashcardSubMode, sessionMode, roundComplete, onLogPracticeTime]);
 
   const quizKeyboardRange = useMemo<[number, number]>(() => {
     const midis = activePool.map((c) => c.midi);
@@ -731,16 +849,60 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
     [currentCard]
   );
 
+  const deckBasePool = useMemo<FlashcardItem[]>(
+    () =>
+      includeAccidentals ? [...activeDeck.notes, ...activeDeck.accidentals] : activeDeck.notes,
+    [activeDeck, includeAccidentals]
+  );
+
+  const dueNotesCount = useMemo(
+    () => countDueItems(deckBasePool, (c) => makeNoteRecallKey(c.clef, c.midi), recallMap),
+    [deckBasePool, recallMap]
+  );
+
+  const reviewWeakAndSlowCards = useMemo<FlashcardItem[]>(() => {
+    const seen = new Set<string>();
+    const combined: FlashcardItem[] = [];
+    for (const c of [...missedCards, ...slowCards]) {
+      const k = makeNoteRecallKey(c.clef, c.midi);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      combined.push(c);
+    }
+    return combined;
+  }, [missedCards, slowCards]);
+
+  const recallForecast = useMemo(() => {
+    const missedKeys = new Set(missedCards.map((c) => makeNoteRecallKey(c.clef, c.midi)));
+    return buildRecallForecast(
+      deckBasePool,
+      (c) => makeNoteRecallKey(c.clef, c.midi),
+      (c) => {
+        const info = findPrimerNoteInfo(c.midi, c.clef);
+        return {
+          label: midiToNoteName(c.midi, c.preferFlat),
+          sublabel: `${c.clef === 'treble' ? 'Treble' : 'Bass'} · ${info?.positionLabel ?? 'on staff'}`,
+          midi: c.midi,
+        };
+      },
+      missedKeys,
+      slowMsByKey,
+      recallMap,
+      4
+    );
+  }, [deckBasePool, missedCards, recallMap, slowMsByKey]);
+
   const quizStateRef = useRef({
     currentCard,
     cardStartedAt,
     roundIndex,
     roundComplete,
     hadMissOnCurrentCard,
-    endlessMode,
+    sessionMode,
     activePool,
     streak,
     quizStats,
+    recallMap,
   });
   quizStateRef.current = {
     currentCard,
@@ -748,10 +910,11 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
     roundIndex,
     roundComplete,
     hadMissOnCurrentCard,
-    endlessMode,
+    sessionMode,
     activePool,
     streak,
     quizStats,
+    recallMap,
   };
 
   const evaluateFlashcardAnswer = useCallback(
@@ -760,6 +923,7 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
       if (state.roundComplete || quizAdvanceTimerRef.current) return;
 
       const target = state.currentCard;
+      const targetKey = makeNoteRecallKey(target.clef, target.midi);
       const targetName = midiToNoteName(target.midi, target.preferFlat);
       const targetLetter = midiToNoteLetter(target.midi, target.preferFlat);
       const info = findPrimerNoteInfo(target.midi, target.clef);
@@ -778,12 +942,33 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
       if (isMatch) {
         const elapsedMs = Math.max(150, Date.now() - state.cardStartedAt);
         setResponseTimesMs((prev) => [...prev, elapsedMs]);
+
+        const nextRecallMap = recordRecallAttempt(
+          state.recallMap,
+          targetKey,
+          !state.hadMissOnCurrentCard,
+          elapsedMs
+        );
+        setRecallMap(nextRecallMap);
+
         if (!state.hadMissOnCurrentCard) {
           setRoundCorrect((c) => c + 1);
         }
 
+        if (elapsedMs >= HESITATION_MS) {
+          setSlowMsByKey((prev) => ({
+            ...prev,
+            [targetKey]: Math.max(prev[targetKey] ?? 0, elapsedMs),
+          }));
+          setSlowCards((prev) => {
+            if (prev.some((c) => c.midi === target.midi && c.clef === target.clef)) return prev;
+            return [...prev, target];
+          });
+        }
+
         const nextStreak = state.streak + 1;
         setStreak(nextStreak);
+        setBestSessionStreak((best) => Math.max(best, nextStreak));
         const updatedStats: FlashcardStats = {
           bestStreak: Math.max(state.quizStats.bestStreak, nextStreak),
           totalCorrect: state.quizStats.totalCorrect + 1,
@@ -808,17 +993,19 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
         quizAdvanceTimerRef.current = window.setTimeout(() => {
           quizAdvanceTimerRef.current = null;
           const nextIdx = state.roundIndex + 1;
-          if (!state.endlessMode && nextIdx >= ROUND_LENGTH) {
+          if (state.sessionMode === 'round10' && nextIdx >= ROUND_LENGTH) {
+            setRoundIndex(nextIdx);
             setRoundComplete(true);
             if (onLogPracticeTime) {
               const mins = (Date.now() - quizSessionStartRef.current) / 60000;
               if (mins >= 0.15) onLogPracticeTime(mins);
             }
           } else {
-            const nxt = pickNextCard(state.activePool, target);
+            const nxt = pickNextCard(state.activePool, nextRecallMap, target);
             setCurrentCard(nxt);
             setRoundIndex(nextIdx);
             setCardStartedAt(Date.now());
+            setCardHintRevealed(false);
             setHadMissOnCurrentCard(false);
             setQuizFeedback({
               kind: 'idle',
@@ -830,6 +1017,13 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
           }
         }, 560);
       } else {
+        const nextRecallMap = recordRecallAttempt(
+          state.recallMap,
+          targetKey,
+          false,
+          Date.now() - state.cardStartedAt
+        );
+        setRecallMap(nextRecallMap);
         setStreak(0);
         setHadMissOnCurrentCard(true);
         setMissedCards((prev) => {
@@ -866,12 +1060,14 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
   const quizAutoMidiRef = useRef(false);
   const midiRoutingRef = useRef({
     activeTab,
+    flashcardSubMode,
     clefView,
     quizInputMode,
     roundComplete,
   });
   midiRoutingRef.current = {
     activeTab,
+    flashcardSubMode,
     clefView,
     quizInputMode,
     roundComplete,
@@ -893,6 +1089,7 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
         setSelectedNote({ midi: event.midi, clef: targetClef });
       } else if (
         ctx.activeTab === 'flashcards' &&
+        ctx.flashcardSubMode === 'notes' &&
         ctx.quizInputMode === 'midi' &&
         !ctx.roundComplete
       ) {
@@ -934,7 +1131,12 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
 
   // Flashcard Mic Listener
   useEffect(() => {
-    if (activeTab !== 'flashcards' || quizInputMode !== 'mic' || roundComplete) {
+    if (
+      activeTab !== 'flashcards' ||
+      flashcardSubMode !== 'notes' ||
+      quizInputMode !== 'mic' ||
+      roundComplete
+    ) {
       if (activeTab === 'flashcards') {
         pitchEngine.stop();
         setQuizMicActive(false);
@@ -989,6 +1191,7 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
     };
   }, [
     activeTab,
+    flashcardSubMode,
     quizInputMode,
     roundComplete,
     calibration.sensitivityThreshold,
@@ -999,14 +1202,21 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
 
   // Keep pitchEngine expected MIDI updated for clean single-note accuracy
   useEffect(() => {
-    if (activeTab === 'flashcards' && quizInputMode === 'mic') {
+    if (activeTab === 'flashcards' && flashcardSubMode === 'notes' && quizInputMode === 'mic') {
       pitchEngine.setExpectedMidis([currentCard.midi]);
     }
-  }, [activeTab, quizInputMode, currentCard.midi]);
+  }, [activeTab, flashcardSubMode, quizInputMode, currentCard.midi]);
 
   // Desktop letter shortcut (A-G) when in Letter Buttons quiz mode
   useEffect(() => {
-    if (activeTab !== 'flashcards' || quizInputMode !== 'letters' || roundComplete) return;
+    if (
+      activeTab !== 'flashcards' ||
+      flashcardSubMode !== 'notes' ||
+      quizInputMode !== 'letters' ||
+      roundComplete
+    ) {
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
@@ -1017,7 +1227,7 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, quizInputMode, roundComplete, evaluateFlashcardAnswer]);
+  }, [activeTab, flashcardSubMode, quizInputMode, roundComplete, evaluateFlashcardAnswer]);
 
   const avgSpeedSec = useMemo(() => {
     if (responseTimesMs.length === 0) return null;
@@ -1026,12 +1236,17 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
   }, [responseTimesMs]);
 
   const roundAccuracyPct = useMemo(() => {
-    const denom = Math.max(1, endlessMode ? roundAttempts : Math.max(roundIndex, roundComplete ? ROUND_LENGTH : 1));
-    if (endlessMode) {
+    if (sessionMode === 'endless') {
       return Math.round((roundCorrect / Math.max(1, roundAttempts)) * 100);
     }
+    const denom = Math.max(
+      1,
+      sessionMode === 'sprint3m'
+        ? roundIndex
+        : Math.max(roundIndex, roundComplete ? ROUND_LENGTH : 1)
+    );
     return Math.round((roundCorrect / denom) * 100);
-  }, [endlessMode, roundAttempts, roundCorrect, roundIndex, roundComplete]);
+  }, [sessionMode, roundAttempts, roundCorrect, roundIndex, roundComplete]);
 
   // Helper to render mnemonic with active word highlighted
   const renderMnemonic = (info: StaffNoteInfo) => {
@@ -2415,325 +2630,461 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
       {/* ================================================================= */}
       {activeTab === 'flashcards' && (
         <div className="space-y-5">
-          {/* Deck + Input Mode Configuration Bar */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              {/* Deck Presets */}
-              <div
-                className="flex items-center gap-1 overflow-x-auto p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
-                role="group"
-                aria-label="Choose note flashcard range"
-              >
-                {FLASHCARD_DECKS.map((d) => (
-                  <button
-                    key={d.id}
-                    type="button"
-                    onClick={() => setDeckId(d.id)}
-                    className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      deckId === d.id && !customReviewPool
-                        ? 'bg-sky-600 text-white shadow-sm'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    {d.shortLabel}
-                  </button>
-                ))}
-              </div>
-
-              {/* Answer Input Mode */}
-              <div
-                className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 shrink-0 self-start lg:self-auto"
-                role="group"
-                aria-label="Choose how to answer flashcards"
-              >
-                {(
-                  [
-                    { id: 'midi', label: 'MIDI Cable', icon: Cable },
-                    { id: 'mic', label: 'Casio Mic', icon: Mic },
-                    { id: 'keys', label: 'Piano Keys', icon: Piano },
-                    { id: 'letters', label: 'Letters C–B', icon: Keyboard },
-                  ] as const
-                ).map((mode) => {
-                  const Icon = mode.icon;
-                  return (
-                    <button
-                      key={mode.id}
-                      type="button"
-                      onClick={() => {
-                        setQuizInputMode(mode.id);
-                        if (mode.id === 'midi' && midiState.status !== 'connected') {
-                          void connectMidi();
-                        }
-                      }}
-                      className={`inline-flex min-h-[38px] items-center gap-1.5 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        quizInputMode === mode.id
-                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                      }`}
-                    >
-                      <Icon
-                        className={`h-3.5 w-3.5 ${
-                          mode.id === 'midi' && midiState.hasHardwareDevice
-                            ? 'text-emerald-500'
-                            : 'text-sky-500'
-                        }`}
-                        aria-hidden="true"
-                      />
-                      {mode.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Secondary Toggles & Live Tabular Metrics */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
-              <div className="flex flex-wrap items-center gap-2">
+          {/* Recall Drill Sub-Mode Switcher */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div
+              className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-200/75 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+              role="tablist"
+              aria-label="Choose recall drill"
+            >
+              {(
+                [
+                  { id: 'notes', label: 'Note Recall' },
+                  { id: 'keysigs', label: 'Key Signatures' },
+                  { id: 'spotter', label: 'Spot Wrong Note' },
+                ] as const
+              ).map((sub) => (
                 <button
+                  key={sub.id}
                   type="button"
-                  onClick={() => setIncludeAccidentals((v) => !v)}
-                  className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
-                    includeAccidentals
-                      ? 'border-sky-500 bg-sky-500/15 text-sky-700 dark:text-sky-300'
-                      : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                  role="tab"
+                  aria-selected={flashcardSubMode === sub.id}
+                  onClick={() => setFlashcardSubMode(sub.id)}
+                  className={`min-h-[40px] px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                    flashcardSubMode === sub.id
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  Sharps &amp; Flats: {includeAccidentals ? 'On' : 'Off'}
+                  {sub.label}
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowLandmarkHint((v) => !v)}
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 px-3 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
-                    showLandmarkHint
-                      ? 'border-sky-500 bg-sky-500/15 text-sky-700 dark:text-sky-300'
-                      : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  <HelpCircle className="h-3.5 w-3.5" />
-                  Landmark Hints
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEndlessMode((v) => !v);
-                    setRoundComplete(false);
-                  }}
-                  className="min-h-[36px] px-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  {endlessMode ? 'Endless Mode' : `${ROUND_LENGTH}-Note Round`}
-                </button>
-
-                {(quizInputMode === 'keys' || quizInputMode === 'midi') && (
-                  <button
-                    type="button"
-                    onClick={() => setShowQuizKeyLabels((v) => !v)}
-                    className={`inline-flex min-h-[36px] items-center gap-1.5 px-3 rounded-lg border text-xs font-semibold cursor-pointer ${
-                      showQuizKeyLabels
-                        ? 'border-sky-500 bg-sky-500/15 text-sky-700 dark:text-sky-300'
-                        : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    <Eye className="h-3.5 w-3.5" />
-                    Key Labels: {showQuizKeyLabels ? 'On' : 'Off'}
-                  </button>
-                )}
-              </div>
-
-              {/* Clean unboxed tabular stats */}
-              <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                <span>
-                  {endlessMode
-                    ? `Done ${roundIndex}`
-                    : `Card ${Math.min(roundIndex + 1, ROUND_LENGTH)}/${ROUND_LENGTH}`}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                  Streak {streak}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>Best {quizStats.bestStreak}</span>
-                {avgSpeedSec && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>Avg {avgSpeedSec}s</span>
-                  </>
-                )}
-              </div>
+              ))}
             </div>
+
+            {flashcardSubMode === 'notes' && dueNotesCount > 0 && (
+              <span className="text-xs font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                {dueNotesCount} note{dueNotesCount > 1 ? 's' : ''} prioritized by spaced recall
+              </span>
+            )}
           </div>
 
-          {/* Round Completion Summary OR Active Flashcard Stage */}
-          {roundComplete ? (
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
-                <div>
-                  <div className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                    10-Note Sight-Reading Round Complete
-                  </div>
-                  <h2 className="mt-1 text-2xl font-bold text-slate-900 dark:text-white">
-                    {roundAccuracyPct >= 90
-                      ? 'Sharp eyes! You read that staff cleanly.'
-                      : roundAccuracyPct >= 70
-                        ? 'Solid progress — those landmarks are sticking.'
-                        : 'Great warm-up — review the missed notes below.'}
-                  </h2>
-                </div>
+          {flashcardSubMode === 'keysigs' && (
+            <KeySignatureDrill onLogPracticeTime={onLogPracticeTime} />
+          )}
 
-                <div className="flex items-center gap-5 font-mono tabular-nums">
-                  <div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                      {roundAccuracyPct}%
-                    </div>
-                    <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
-                      First-Try Accuracy
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-2xl font-bold text-sky-600 dark:text-sky-400">
-                      {avgSpeedSec ?? '—'}s
-                    </div>
-                    <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
-                      Avg Speed
-                    </div>
-                  </div>
-                </div>
-              </div>
+          {flashcardSubMode === 'spotter' && (
+            <SpotWrongNoteDrill onLogPracticeTime={onLogPracticeTime} />
+          )}
 
-              {missedCards.length > 0 && (
-                <div className="space-y-2.5">
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    Notes to Review ({missedCards.length})
-                  </h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {missedCards.map((mc) => {
-                      const info = findPrimerNoteInfo(mc.midi, mc.clef);
+          {flashcardSubMode === 'notes' && (
+            <>
+              {/* Deck + Input Mode Configuration Bar */}
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  {/* Deck Presets */}
+                  <div
+                    className="flex items-center gap-1 overflow-x-auto p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                    role="group"
+                    aria-label="Choose note flashcard range"
+                  >
+                    {FLASHCARD_DECKS.map((d) => (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => setDeckId(d.id)}
+                        className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          deckId === d.id && !customReviewPool
+                            ? 'bg-sky-600 text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {d.shortLabel}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Answer Input Mode */}
+                  <div
+                    className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 shrink-0 self-start lg:self-auto"
+                    role="group"
+                    aria-label="Choose how to answer flashcards"
+                  >
+                    {(
+                      [
+                        { id: 'midi', label: 'MIDI Cable', icon: Cable },
+                        { id: 'mic', label: 'Casio Mic', icon: Mic },
+                        { id: 'keys', label: 'Piano Keys', icon: Piano },
+                        { id: 'letters', label: 'Letters C–B', icon: Keyboard },
+                      ] as const
+                    ).map((mode) => {
+                      const Icon = mode.icon;
                       return (
                         <button
-                          key={`${mc.clef}-${mc.midi}`}
+                          key={mode.id}
                           type="button"
-                          onClick={() => pianoSynth.playNote(mc.midi, 0.7, 0.8)}
-                          className="text-left rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 hover:border-sky-400 transition-colors cursor-pointer"
+                          onClick={() => {
+                            setQuizInputMode(mode.id);
+                            if (mode.id === 'midi' && midiState.status !== 'connected') {
+                              void connectMidi();
+                            }
+                          }}
+                          className={`inline-flex min-h-[38px] items-center gap-1.5 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            quizInputMode === mode.id
+                              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                          }`}
                         >
-                          <div className="flex items-center justify-between">
-                            <span className="font-mono text-base font-bold text-slate-900 dark:text-white">
-                              {midiToNoteName(mc.midi, mc.preferFlat)}
-                            </span>
-                            <span className="text-xs text-sky-600 dark:text-sky-400 font-medium">
-                              {mc.clef === 'treble' ? 'Treble' : 'Bass'} · {info?.positionLabel}
-                            </span>
-                          </div>
-                          {info?.mnemonicPhrase && (
-                            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                              {info.mnemonicPhrase}
-                            </p>
-                          )}
+                          <Icon
+                            className={`h-3.5 w-3.5 ${
+                              mode.id === 'midi' && midiState.hasHardwareDevice
+                                ? 'text-emerald-500'
+                                : 'text-sky-500'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          {mode.label}
                         </button>
                       );
                     })}
                   </div>
                 </div>
-              )}
 
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => startFreshRound(null)}
-                  className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-sky-600 px-5 text-sm font-semibold text-white hover:bg-sky-500 transition-colors cursor-pointer"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                  New 10-Note Round
-                </button>
-                {missedCards.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => startFreshRound([...missedCards])}
-                    className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-5 text-sm font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                  >
-                    <Sparkles className="h-4 w-4 text-amber-500" />
-                    Drill {missedCards.length} Missed Note{missedCards.length > 1 ? 's' : ''}
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5">
-              {/* Progress Bar (10-note round) */}
-              {!endlessMode && (
-                <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full bg-sky-500 transition-all duration-200"
-                    style={{ width: `${Math.round((roundIndex / ROUND_LENGTH) * 100)}%` }}
-                  />
-                </div>
-              )}
+                {/* Secondary Toggles & Live Tabular Metrics */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {/* Session Format: 10-Note | 3-Min Sprint | Endless */}
+                    <div
+                      className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                      role="group"
+                      aria-label="Choose session length"
+                    >
+                      {(
+                        [
+                          { id: 'round10', label: '10 Notes' },
+                          { id: 'sprint3m', label: '3-Min Sprint' },
+                          { id: 'endless', label: 'Endless' },
+                        ] as const
+                      ).map((sm) => (
+                        <button
+                          key={sm.id}
+                          type="button"
+                          onClick={() => {
+                            setSessionMode(sm.id);
+                            startFreshRound(customReviewPool, sm.id);
+                          }}
+                          className={`min-h-[32px] px-2.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                            sessionMode === sm.id
+                              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          {sm.label}
+                        </button>
+                      ))}
+                    </div>
 
-              {/* Landscape-friendly split: Flashcard Staff on left, Live Feedback + Controls on right */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 landscape-phone:grid-cols-12 gap-5 items-center">
-                {/* Staff Card */}
-                <div className="lg:col-span-6 landscape-phone:col-span-6 flex flex-col items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 p-4">
-                  <div className="w-full flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 mb-1">
-                    <span className="font-medium">
-                      {customReviewPool
-                        ? 'Missed-Notes Review'
-                        : `${activeDeck.label} · ${currentCard.clef === 'treble' ? 'Treble Clef' : 'Bass Clef'}`}
-                    </span>
                     <button
                       type="button"
-                      onClick={() => pianoSynth.playNote(currentCard.midi, 0.7, 0.8)}
-                      className="inline-flex items-center gap-1 font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                      onClick={() => setIncludeAccidentals((v) => !v)}
+                      className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                        includeAccidentals
+                          ? 'border-sky-500 bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                      }`}
                     >
-                      <Volume2 className="h-3.5 w-3.5" />
-                      Hear Pitch
+                      Sharps &amp; Flats: {includeAccidentals ? 'On' : 'Off'}
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowLandmarkHint((v) => !v)}
+                      className={`inline-flex min-h-[36px] items-center gap-1.5 px-3 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                        showLandmarkHint
+                          ? 'border-sky-500 bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      <HelpCircle className="h-3.5 w-3.5" />
+                      Always Show Hints
+                    </button>
+
+                    {(quizInputMode === 'keys' || quizInputMode === 'midi') && (
+                      <button
+                        type="button"
+                        onClick={() => setShowQuizKeyLabels((v) => !v)}
+                        className={`inline-flex min-h-[36px] items-center gap-1.5 px-3 rounded-lg border text-xs font-semibold cursor-pointer ${
+                          showQuizKeyLabels
+                            ? 'border-sky-500 bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                            : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        Key Labels: {showQuizKeyLabels ? 'On' : 'Off'}
+                      </button>
+                    )}
                   </div>
 
-                  {renderFlashcardStaff()}
-                </div>
-
-                {/* Right Feedback + Answer Controls */}
-                <div className="lg:col-span-6 landscape-phone:col-span-6 space-y-4">
-                  {/* Live Status Feedback */}
-                  <div
-                    className={`rounded-xl border px-4 py-3 flex items-start gap-3 ${
-                      quizFeedback.kind === 'correct'
-                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
-                        : quizFeedback.kind === 'wrong'
-                          ? 'border-rose-500/40 bg-rose-500/10 text-rose-800 dark:text-rose-200'
-                          : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200'
-                    }`}
-                  >
-                    <span className="mt-0.5 shrink-0" aria-hidden="true">
-                      {quizFeedback.kind === 'correct' ? (
-                        <CheckCircle2 className="h-5 w-5 text-emerald-500" />
-                      ) : quizFeedback.kind === 'wrong' ? (
-                        quizFeedback.message.includes('higher') ? (
-                          <ArrowUp className="h-5 w-5 text-rose-500" />
-                        ) : quizFeedback.message.includes('lower') ? (
-                          <ArrowDown className="h-5 w-5 text-rose-500" />
-                        ) : (
-                          <XCircle className="h-5 w-5 text-rose-500" />
-                        )
-                      ) : (
-                        <Music2 className="h-5 w-5 text-sky-500" />
-                      )}
+                  {/* Clean unboxed tabular stats */}
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                    {sessionMode === 'sprint3m' ? (
+                      <span
+                        className={`inline-flex items-center gap-1 font-semibold ${
+                          sprintSecondsLeft <= 20
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-sky-600 dark:text-sky-400'
+                        }`}
+                      >
+                        <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                        {formatSprintTimer(sprintSecondsLeft)}
+                      </span>
+                    ) : sessionMode === 'endless' ? (
+                      <span>Done {roundIndex}</span>
+                    ) : (
+                      <span>
+                        Card {Math.min(roundIndex + 1, ROUND_LENGTH)}/{ROUND_LENGTH}
+                      </span>
+                    )}
+                    <span aria-hidden="true">·</span>
+                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                      Streak {streak}
                     </span>
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold">{quizFeedback.message}</div>
-                      {quizFeedback.detail && (
-                        <div className="mt-0.5 text-xs opacity-85">{quizFeedback.detail}</div>
-                      )}
-                      {showLandmarkHint && quizFeedback.kind === 'idle' && currentCardInfo && (
-                        <div className="mt-1 text-xs text-sky-600 dark:text-sky-400">
-                          Clue: {currentCardInfo.positionLabel}
-                          {currentCardInfo.mnemonicPhrase
-                            ? ` · ${currentCardInfo.mnemonicPhrase}`
-                            : ''}
+                    <span aria-hidden="true">·</span>
+                    <span>Best {quizStats.bestStreak}</span>
+                    {avgSpeedSec && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>Avg {avgSpeedSec}s</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Round / Sprint Completion Summary OR Active Flashcard Stage */}
+              {roundComplete ? (
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-6">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
+                    <div>
+                      <div className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                        {sessionMode === 'sprint3m'
+                          ? '3-Minute Sight-Reading Sprint Complete'
+                          : '10-Note Sight-Reading Round Complete'}
+                      </div>
+                      <h2 className="mt-1 text-2xl font-bold text-slate-900 dark:text-white">
+                        {roundAccuracyPct >= 90
+                          ? 'Sharp eyes! You read that staff cleanly.'
+                          : roundAccuracyPct >= 70
+                            ? 'Solid progress — those landmarks are sticking.'
+                            : 'Great warm-up — replay your tricky notes below.'}
+                      </h2>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-5 font-mono tabular-nums">
+                      <div>
+                        <div className="text-2xl font-bold text-slate-900 dark:text-white">
+                          {roundIndex}
                         </div>
-                      )}
+                        <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
+                          Solved
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+                          {roundAccuracyPct}%
+                        </div>
+                        <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
+                          First-Try
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-2xl font-bold text-sky-600 dark:text-sky-400">
+                          {avgSpeedSec ?? '—'}s
+                        </div>
+                        <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
+                          Avg Speed
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-2xl font-bold text-slate-900 dark:text-white">
+                          {bestSessionStreak}
+                        </div>
+                        <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
+                          Best Streak
+                        </div>
+                      </div>
                     </div>
                   </div>
+
+                  {/* Recall Forecast (Spaced-Recall Next Session Preview) */}
+                  <div className="space-y-2.5">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Recall Forecast · Coming back first next session
+                    </h3>
+                    {recallForecast.length > 0 ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        {recallForecast.map((item) => (
+                          <button
+                            key={item.key}
+                            type="button"
+                            onClick={() => {
+                              if (typeof item.midi === 'number') {
+                                pianoSynth.playNote(item.midi, 0.7, 0.8);
+                              }
+                            }}
+                            className="text-left rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 hover:border-sky-400 transition-colors cursor-pointer"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-base font-bold text-slate-900 dark:text-white">
+                                {item.label}
+                              </span>
+                              <span
+                                className={`text-[11px] font-semibold ${
+                                  item.priority === 'high'
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : item.priority === 'medium'
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-sky-600 dark:text-sky-400'
+                                }`}
+                              >
+                                {item.reason}
+                              </span>
+                            </div>
+                            {item.sublabel && (
+                              <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                                {item.sublabel}
+                              </div>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-sm text-slate-600 dark:text-slate-400">
+                        Every note in this round was fast and accurate — all notes are spaced out for tomorrow.
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => startFreshRound(null)}
+                      className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-sky-600 px-5 text-sm font-semibold text-white hover:bg-sky-500 transition-colors cursor-pointer"
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                      {sessionMode === 'sprint3m' ? 'New 3-Min Sprint' : 'New 10-Note Round'}
+                    </button>
+                    {reviewWeakAndSlowCards.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => startFreshRound([...reviewWeakAndSlowCards], 'round10')}
+                        className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-5 text-sm font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                      >
+                        <Sparkles className="h-4 w-4 text-amber-500" />
+                        Replay Mistakes &amp; Slow Notes ({reviewWeakAndSlowCards.length})
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5">
+                  {/* Progress Bar (10-note round or 3-Min Sprint countdown) */}
+                  {sessionMode === 'round10' && (
+                    <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full bg-sky-500 transition-all duration-200"
+                        style={{ width: `${Math.round((roundIndex / ROUND_LENGTH) * 100)}%` }}
+                      />
+                    </div>
+                  )}
+                  {sessionMode === 'sprint3m' && (
+                    <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full bg-sky-500 transition-all duration-500"
+                        style={{
+                          width: `${Math.round((sprintSecondsLeft / SPRINT_DURATION_SEC) * 100)}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  {/* Landscape-friendly split: Flashcard Staff on left, Live Feedback + Controls on right */}
+                  <div className="grid grid-cols-1 lg:grid-cols-12 landscape-phone:grid-cols-12 gap-5 items-center">
+                    {/* Staff Card */}
+                    <div className="lg:col-span-6 landscape-phone:col-span-6 flex flex-col items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 p-4">
+                      <div className="w-full flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 mb-1">
+                        <span className="font-medium truncate">
+                          {customReviewPool
+                            ? 'Mistakes & Slow Notes Review'
+                            : `${activeDeck.label} · ${currentCard.clef === 'treble' ? 'Treble Clef' : 'Bass Clef'}`}
+                        </span>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setCardHintRevealed((v) => !v)}
+                            className="inline-flex items-center gap-1 font-semibold text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
+                          >
+                            <HelpCircle className="h-3.5 w-3.5" />
+                            {cardHintRevealed ? 'Hide Hint' : 'Hint'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => pianoSynth.playNote(currentCard.midi, 0.7, 0.8)}
+                            className="inline-flex items-center gap-1 font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                          >
+                            <Volume2 className="h-3.5 w-3.5" />
+                            Hear Pitch
+                          </button>
+                        </div>
+                      </div>
+
+                      {renderFlashcardStaff()}
+
+                      {cardHintRevealed && quizFeedback.kind === 'idle' && (
+                        <p className="mt-2 w-full rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-center text-xs text-amber-800 dark:text-amber-200">
+                          {buildNonSpoilingNoteHint(currentCard, currentCardInfo)}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Right Feedback + Answer Controls */}
+                    <div className="lg:col-span-6 landscape-phone:col-span-6 space-y-4">
+                      {/* Live Status Feedback */}
+                      <div
+                        className={`rounded-xl border px-4 py-3 flex items-start gap-3 ${
+                          quizFeedback.kind === 'correct'
+                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+                            : quizFeedback.kind === 'wrong'
+                              ? 'border-rose-500/40 bg-rose-500/10 text-rose-800 dark:text-rose-200'
+                              : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200'
+                        }`}
+                      >
+                        <span className="mt-0.5 shrink-0" aria-hidden="true">
+                          {quizFeedback.kind === 'correct' ? (
+                            <CheckCircle2 className="h-5 w-5 text-emerald-500" />
+                          ) : quizFeedback.kind === 'wrong' ? (
+                            quizFeedback.message.includes('higher') ? (
+                              <ArrowUp className="h-5 w-5 text-rose-500" />
+                            ) : quizFeedback.message.includes('lower') ? (
+                              <ArrowDown className="h-5 w-5 text-rose-500" />
+                            ) : (
+                              <XCircle className="h-5 w-5 text-rose-500" />
+                            )
+                          ) : (
+                            <Music2 className="h-5 w-5 text-sky-500" />
+                          )}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold">{quizFeedback.message}</div>
+                          {quizFeedback.detail && (
+                            <div className="mt-0.5 text-xs opacity-85">{quizFeedback.detail}</div>
+                          )}
+                          {showLandmarkHint && !cardHintRevealed && quizFeedback.kind === 'idle' && (
+                            <div className="mt-1 text-xs text-sky-600 dark:text-sky-400">
+                              Clue: {buildNonSpoilingNoteHint(currentCard, currentCardInfo)}
+                            </div>
+                          )}
+                        </div>
+                      </div>
 
                   {/* INPUT MODE 0: USB-MIDI Cable (Roland UM-ONE mk2 -> CTK-551 MIDI OUT) */}
                   {quizInputMode === 'midi' && (
@@ -2959,6 +3310,8 @@ export const SheetMusicTrainer: React.FC<SheetMusicTrainerProps> = ({
                 </div>
               )}
             </div>
+          )}
+            </>
           )}
         </div>
       )}

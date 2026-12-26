@@ -4,6 +4,7 @@ import {
   LearnerStore,
   LessonDifficulty,
   LessonProgress,
+  PlayMode,
   TrinityGradeId,
   TrinityMockResult,
   TrinityProgressState,
@@ -236,6 +237,8 @@ export function mergeLearnerStores(base: LearnerStore, incoming: Partial<Learner
           trickyMeasures: inc.trickyMeasures ?? cur.trickyMeasures ?? [],
           tierStars: mergedTierStars,
           tierAccuracy: mergedTierAcc,
+          timedBestAccuracy: Math.max(cur.timedBestAccuracy ?? 0, inc.timedBestAccuracy ?? 0),
+          checkpointPassed: Boolean(cur.checkpointPassed || inc.checkpointPassed),
         };
       }
     }
@@ -407,7 +410,8 @@ export function recordLessonResult(
   accuracy: number,
   trickyMeasures: number[],
   elapsedMinutes: number,
-  difficultyTier?: LessonDifficulty
+  difficultyTier?: LessonDifficulty,
+  playMode?: PlayMode
 ): LearnerStore {
   const stars: 0 | 1 | 2 | 3 = accuracy >= 92 ? 3 : accuracy >= 78 ? 2 : 1;
   const existing = store.progress[lessonId];
@@ -416,6 +420,11 @@ export function recordLessonResult(
 
   const prevTierStars = existing?.tierStars ?? {};
   const prevTierAcc = existing?.tierAccuracy ?? {};
+  const isTimedPlay = playMode === 'practice';
+  const nextTimedBest = isTimedPlay
+    ? Math.max(existing?.timedBestAccuracy ?? 0, accuracy)
+    : (existing?.timedBestAccuracy ?? 0);
+  const nextCheckpointPassed = Boolean(existing?.checkpointPassed || (isTimedPlay && accuracy >= 90));
 
   const updatedProgress: LessonProgress = {
     completed: true,
@@ -436,6 +445,8 @@ export function recordLessonResult(
           [difficultyTier]: Math.max(prevTierAcc[difficultyTier] ?? 0, accuracy),
         }
       : prevTierAcc,
+    ...(nextTimedBest > 0 ? { timedBestAccuracy: nextTimedBest } : {}),
+    ...(nextCheckpointPassed ? { checkpointPassed: true } : {}),
   };
 
   const isDrill = lessonId.startsWith('drill-');

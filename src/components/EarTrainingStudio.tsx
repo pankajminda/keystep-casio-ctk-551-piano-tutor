@@ -27,7 +27,7 @@ interface EarTrainingStudioProps {
   onLogPracticeTime?: (elapsedMinutes: number) => void;
 }
 
-type WesternEarMode = 'melodicEcho' | 'intervals' | 'chords';
+type WesternEarMode = 'melodicEcho' | 'whichNoteChanged' | 'intervals' | 'chords';
 type IndianEarMode = 'swarPehchan' | 'komalContrast' | 'raagPakad';
 
 interface IntervalSpec {
@@ -109,6 +109,13 @@ export const EarTrainingStudio: React.FC<EarTrainingStudioProps> = ({
   const [echoLength, setEchoLength] = useState<3 | 4>(3);
   const [echoTarget, setEchoTarget] = useState<number[]>([60, 64, 67]);
   const [echoProgress, setEchoProgress] = useState<number[]>([]);
+  const [changedMelodyA, setChangedMelodyA] = useState<number[]>([60, 62, 64, 67]);
+  const [changedMelodyB, setChangedMelodyB] = useState<number[]>([60, 62, 65, 67]);
+  const [changedBeatIndex, setChangedBeatIndex] = useState<number>(2);
+  const [changedDiffMode, setChangedDiffMode] = useState<'diatonic' | 'chromatic'>('diatonic');
+  const [activeComparePhase, setActiveComparePhase] = useState<null | 'A' | 'B'>(null);
+  const [activeCompareBeat, setActiveCompareBeat] = useState<number | null>(null);
+  const [changedRevealed, setChangedRevealed] = useState<boolean>(false);
   const [intervalRoot, setIntervalRoot] = useState<number>(60);
   const [targetInterval, setTargetInterval] = useState<IntervalSpec>(WESTERN_INTERVALS[5]);
   const [chordRoot, setChordRoot] = useState<number>(60);
@@ -137,6 +144,8 @@ export const EarTrainingStudio: React.FC<EarTrainingStudioProps> = ({
   const clearScheduled = useCallback(() => {
     timersRef.current.forEach((id) => window.clearTimeout(id));
     timersRef.current = [];
+    setActiveComparePhase(null);
+    setActiveCompareBeat(null);
   }, []);
 
   const playTone = useCallback(
@@ -207,6 +216,89 @@ export const EarTrainingStudio: React.FC<EarTrainingStudioProps> = ({
       playSequence(seq, 480, 0.68);
     },
     [echoLength, playSequence]
+  );
+
+  const playComparePair = useCallback(
+    (melA: number[], melB: number[]) => {
+      clearScheduled();
+      const noteSpacing = 390;
+      const gapBetween = 560;
+
+      melA.forEach((m, idx) => {
+        const id = window.setTimeout(() => {
+          setActiveComparePhase('A');
+          setActiveCompareBeat(idx);
+          playTone(m, 0.48, 0.84);
+        }, idx * noteSpacing);
+        timersRef.current.push(id);
+      });
+
+      const bStart = melA.length * noteSpacing + gapBetween;
+      const pauseId = window.setTimeout(() => {
+        setActiveComparePhase(null);
+        setActiveCompareBeat(null);
+      }, melA.length * noteSpacing + 120);
+      timersRef.current.push(pauseId);
+
+      melB.forEach((m, idx) => {
+        const id = window.setTimeout(() => {
+          setActiveComparePhase('B');
+          setActiveCompareBeat(idx);
+          playTone(m, 0.48, 0.84);
+        }, bStart + idx * noteSpacing);
+        timersRef.current.push(id);
+      });
+
+      const endId = window.setTimeout(() => {
+        setActiveComparePhase(null);
+        setActiveCompareBeat(null);
+      }, bStart + melB.length * noteSpacing + 180);
+      timersRef.current.push(endId);
+    },
+    [clearScheduled, playTone]
+  );
+
+  const nextWesternWhichChanged = useCallback(
+    (overrideDiff?: 'diatonic' | 'chromatic') => {
+      markSessionActive();
+      const diffMode = overrideDiff ?? changedDiffMode;
+      const scale = ECHO_WESTERN_SCALE;
+      const startIdx = Math.floor(Math.random() * 3); // C4, D4, or E4
+      const indices: number[] = [startIdx];
+      let prev = startIdx;
+      for (let i = 1; i < 4; i++) {
+        const delta = [-2, -1, 1, 2][Math.floor(Math.random() * 4)] ?? 1;
+        const nxt = Math.max(0, Math.min(scale.length - 1, prev + delta));
+        indices.push(nxt);
+        prev = nxt;
+      }
+      const melA = indices.map((idx) => scale[idx]);
+      const changeIdx = Math.floor(Math.random() * 4);
+      const melB = [...melA];
+
+      if (diffMode === 'chromatic') {
+        const semitoneDelta = Math.random() < 0.5 ? 1 : -1;
+        melB[changeIdx] = melA[changeIdx] + semitoneDelta;
+      } else {
+        const curScaleIdx = indices[changeIdx];
+        const options = [-2, -1, 1, 2].filter(
+          (d) => curScaleIdx + d >= 0 && curScaleIdx + d < scale.length
+        );
+        const shift = options[Math.floor(Math.random() * options.length)] ?? 1;
+        melB[changeIdx] = scale[curScaleIdx + shift];
+      }
+
+      setChangedMelodyA(melA);
+      setChangedMelodyB(melB);
+      setChangedBeatIndex(changeIdx);
+      setChangedRevealed(false);
+      setFeedback({
+        kind: 'idle',
+        message: 'Listen to Melody A, then Melody B — which beat (1, 2, 3, or 4) changed pitch?',
+      });
+      playComparePair(melA, melB);
+    },
+    [changedDiffMode, playComparePair]
   );
 
   const nextWesternInterval = useCallback(() => {
@@ -307,6 +399,8 @@ export const EarTrainingStudio: React.FC<EarTrainingStudioProps> = ({
     }
     if (westernMode === 'melodicEcho') {
       playSequence(echoTarget, 480, 0.68);
+    } else if (westernMode === 'whichNoteChanged') {
+      playComparePair(changedMelodyA, changedMelodyB);
     } else if (westernMode === 'intervals') {
       playSequence([intervalRoot, intervalRoot + targetInterval.semitones], 560, 0.8);
     } else {
@@ -314,11 +408,14 @@ export const EarTrainingStudio: React.FC<EarTrainingStudioProps> = ({
       pianoSynth.playChord(chordMidis, 1.15, 0.82);
     }
   }, [
+    changedMelodyA,
+    changedMelodyB,
     chordRoot,
     echoTarget,
     indianMode,
     intervalRoot,
     isIndian,
+    playComparePair,
     playSequence,
     saOption.madhyaSaMidi,
     targetChord.intervals,
@@ -376,6 +473,45 @@ export const EarTrainingStudio: React.FC<EarTrainingStudioProps> = ({
     },
     [echoProgress, echoTarget, nextWesternEcho, playTone]
   );
+
+  const handleChangedBeatAnswer = useCallback(
+    (beatIdx: number) => {
+      if (changedRevealed) return;
+      const oldMidi = changedMelodyA[changedBeatIndex];
+      const newMidi = changedMelodyB[changedBeatIndex];
+      const dir = newMidi > oldMidi ? 'up' : 'down';
+      const semi = Math.abs(newMidi - oldMidi);
+      const stepDesc =
+        semi === 1 ? 'a half-step' : semi <= 2 ? 'a step' : 'a skip';
+
+      if (beatIdx === changedBeatIndex) {
+        setChangedRevealed(true);
+        recordHit(
+          `Spot on! Beat ${changedBeatIndex + 1} shifted ${dir} ${stepDesc} (${midiToNoteName(oldMidi)} → ${midiToNoteName(newMidi)}).`,
+          () => nextWesternWhichChanged()
+        );
+      } else {
+        recordMiss(
+          `Beat ${beatIdx + 1} stayed ${midiToNoteName(changedMelodyA[beatIdx])} — listen again to Melody A vs. B.`
+        );
+      }
+    },
+    [changedBeatIndex, changedMelodyA, changedMelodyB, changedRevealed, nextWesternWhichChanged]
+  );
+
+  // Desktop 1-4 shortcut for Which Note Changed?
+  useEffect(() => {
+    if (isIndian || westernMode !== 'whichNoteChanged') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if (['1', '2', '3', '4'].includes(e.key)) {
+        handleChangedBeatAnswer(Number(e.key) - 1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleChangedBeatAnswer, isIndian, westernMode]);
 
   const handleIntervalAnswer = useCallback(
     (spec: IntervalSpec) => {
@@ -571,6 +707,7 @@ export const EarTrainingStudio: React.FC<EarTrainingStudioProps> = ({
               {(
                 [
                   { id: 'melodicEcho', label: 'Melodic Echo' },
+                  { id: 'whichNoteChanged', label: 'Which Note Changed?' },
                   { id: 'intervals', label: 'Interval Trainer' },
                   { id: 'chords', label: 'Chord Quality Quiz' },
                 ] as { id: WesternEarMode; label: string }[]
@@ -581,6 +718,7 @@ export const EarTrainingStudio: React.FC<EarTrainingStudioProps> = ({
                   onClick={() => {
                     setWesternMode(m.id);
                     if (m.id === 'melodicEcho') nextWesternEcho();
+                    else if (m.id === 'whichNoteChanged') nextWesternWhichChanged();
                     else if (m.id === 'intervals') nextWesternInterval();
                     else nextWesternChord();
                   }}
@@ -665,6 +803,32 @@ export const EarTrainingStudio: React.FC<EarTrainingStudioProps> = ({
               ))}
             </div>
           )}
+          {!isIndian && westernMode === 'whichNoteChanged' && (
+            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-0.5 text-xs">
+              {(
+                [
+                  { id: 'diatonic', label: 'Step / Skip' },
+                  { id: 'chromatic', label: 'Half-Step' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setChangedDiffMode(opt.id);
+                    nextWesternWhichChanged(opt.id);
+                  }}
+                  className={`px-2.5 py-1.5 rounded-md font-semibold cursor-pointer ${
+                    changedDiffMode === opt.id
+                      ? 'bg-sky-600 text-white'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -725,6 +889,7 @@ export const EarTrainingStudio: React.FC<EarTrainingStudioProps> = ({
                   else nextIndianRaag();
                 } else {
                   if (westernMode === 'melodicEcho') nextWesternEcho();
+                  else if (westernMode === 'whichNoteChanged') nextWesternWhichChanged();
                   else if (westernMode === 'intervals') nextWesternInterval();
                   else nextWesternChord();
                 }
@@ -828,6 +993,58 @@ export const EarTrainingStudio: React.FC<EarTrainingStudioProps> = ({
                 <span className="text-[10px] text-slate-500 dark:text-slate-400">Tap / Play</span>
               </button>
             ))}
+          </div>
+        ) : westernMode === 'whichNoteChanged' ? (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <span>
+                Now playing:{' '}
+                <strong className="font-mono text-slate-900 dark:text-white">
+                  {activeComparePhase === 'A'
+                    ? 'Melody A (Original)'
+                    : activeComparePhase === 'B'
+                      ? 'Melody B (Spot the change)'
+                      : 'Ready — tap Beat 1–4 or Listen Again'}
+                </strong>
+              </span>
+              <span className="font-mono hidden sm:inline">Keys 1–4</span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {[0, 1, 2, 3].map((beatIdx) => {
+                const isPlayingNow = activeCompareBeat === beatIdx;
+                const isAnswer = changedRevealed && beatIdx === changedBeatIndex;
+                return (
+                  <button
+                    key={beatIdx}
+                    type="button"
+                    onClick={() => handleChangedBeatAnswer(beatIdx)}
+                    className={`min-h-[82px] rounded-xl border-2 px-4 py-3 flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
+                      isAnswer
+                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200'
+                        : isPlayingNow
+                          ? activeComparePhase === 'A'
+                            ? 'border-sky-500 bg-sky-500/15 text-sky-900 dark:text-sky-100 scale-[1.02]'
+                            : 'border-amber-500 bg-amber-500/15 text-amber-900 dark:text-amber-100 scale-[1.02]'
+                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-sky-500 text-slate-900 dark:text-white'
+                    }`}
+                  >
+                    <span className="text-lg font-bold font-mono tabular-nums">
+                      Beat {beatIdx + 1}
+                    </span>
+                    <span className="text-[11px] font-mono opacity-80">
+                      {changedRevealed
+                        ? beatIdx === changedBeatIndex
+                          ? `${midiToNoteName(changedMelodyA[beatIdx])} → ${midiToNoteName(changedMelodyB[beatIdx])}`
+                          : `${midiToNoteName(changedMelodyA[beatIdx])} (same)`
+                        : isPlayingNow
+                          ? `Melody ${activeComparePhase}`
+                          : 'Tap if changed'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         ) : westernMode === 'intervals' ? (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">

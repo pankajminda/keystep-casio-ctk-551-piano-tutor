@@ -195,9 +195,9 @@ export const SYNTH_TONE_OPTIONS: SynthToneOption[] = [
   },
 ];
 
-const VOLUME_STORAGE_KEY = 'keystep_piano_volume_v1';
+const VOLUME_STORAGE_KEY = 'keystep_piano_volume_v2';
 const TONE_STORAGE_KEY = 'keystep_synth_tone_v1';
-const DEFAULT_VOLUME = 1.35; // Loud mobile speaker preset (135%)
+const DEFAULT_VOLUME = 1.0; // Natural uncolored studio headroom (100%)
 const DEFAULT_TONE: SynthToneId = 'grand-piano';
 
 function loadSavedVolume(): number {
@@ -315,6 +315,32 @@ function analyzePianoBuffer(midi: number, buffer: AudioBuffer): DecodedPianoSamp
   return { midi, buffer, onsetSec };
 }
 
+/**
+ * Natural acoustic piano damper release duration by register (matches real grand piano physics):
+ * - Top treble (E6 / MIDI 88+) has no dampers and rings freely (2.5s)
+ * - Heavy copper-wound bass strings (<= E2 / MIDI 40) take longer to damp (0.55s)
+ * - Tenor/middle register (<= C4 / MIDI 60) damps smoothly in 0.32s
+ * - Upper-mid treble damps cleanly in 0.18s
+ */
+function getPianoDamperReleaseSec(midi: number): number {
+  if (midi >= 88) return 2.5;
+  if (midi <= 40) return 0.55;
+  if (midi <= 60) return 0.32;
+  return 0.18;
+}
+
+/** Smooth nonlinear acoustic velocity-to-amplitude curve (soft touch stays tender, forte blooms). */
+function velocityToAcousticGain(velocity: number): number {
+  const v = Math.min(1, Math.max(0.05, velocity));
+  return 0.04 + 0.96 * Math.pow(v, 2.2);
+}
+
+/** Smooth nonlinear hammer-felt velocity-to-lowpass cutoff (900 Hz soft wood -> 20 kHz bright forte). */
+function velocityToHammerCutoff(velocity: number): number {
+  const v = Math.min(1, Math.max(0.05, velocity));
+  return 900 + 19100 * Math.pow(v, 1.7);
+}
+
 function findUpwardZeroCrossing(data: Float32Array, targetIndex: number, windowSamples: number): number {
   const start = Math.max(1, targetIndex - windowSamples);
   const end = Math.min(data.length - 1, targetIndex + windowSamples);
@@ -406,6 +432,7 @@ class PianoSynth {
   private pianoGrandBus: GainNode | null = null;
   private pianoFeltBus: GainNode | null = null;
   private pianoStageBus: GainNode | null = null;
+  private pianoHallSend: GainNode | null = null;
 
   // Yale Euterpea Studio CC0 real harmonium multi-samples
   private harmoniumRawBuffers: Map<number, ArrayBuffer> = new Map();
@@ -454,7 +481,7 @@ class PianoSynth {
       // ignore storage errors
     }
     if (this.preGain && this.ctx) {
-      this.preGain.gain.setTargetAtTime(clamped * 1.45, this.ctx.currentTime, 0.015);
+      this.preGain.gain.setTargetAtTime(clamped * 0.92, this.ctx.currentTime, 0.015);
     }
   }
 
@@ -533,46 +560,24 @@ class PianoSynth {
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx({ latencyHint: 'interactive' });
 
-      // 1. User volume & makeup pre-gain driving the studio maximizer
+      // 1. Clean uncolored master gain with natural dynamic headroom
       this.preGain = this.ctx.createGain();
-      this.preGain.gain.value = this.volume * 1.45;
+      this.preGain.gain.value = this.volume * 0.92;
 
-      // 2. High-pass at 62 Hz removes inaudible sub-bass excursion that wastes phone speaker headroom
-      const highpass = this.ctx.createBiquadFilter();
-      highpass.type = 'highpass';
-      highpass.frequency.value = 62;
-      highpass.Q.value = 0.707;
-
-      // 3. Acoustic soundboard body warmth at 235 Hz (+2.4 dB)
-      const bodyWarmth = this.ctx.createBiquadFilter();
-      bodyWarmth.type = 'peaking';
-      bodyWarmth.frequency.value = 235;
-      bodyWarmth.Q.value = 0.9;
-      bodyWarmth.gain.value = 2.4;
-
-      // 4. Mid-presence clarity boost at 1420 Hz (+3.8 dB) for clear mobile speaker projection
-      const presence = this.ctx.createBiquadFilter();
-      presence.type = 'peaking';
-      presence.frequency.value = 1420;
-      presence.Q.value = 0.85;
-      presence.gain.value = 3.8;
-
-      // 5. Studio DynamicsCompressor acting as a loud, clean brickwall maximizer
+      // 2. Transparent safety peak limiter only (-6 dB threshold) so acoustic piano
+      //    transients and natural decay breathe freely without harsh EQ or compression pumping
       this.compressor = this.ctx.createDynamicsCompressor();
-      this.compressor.threshold.value = -11;
-      this.compressor.knee.value = 8;
+      this.compressor.threshold.value = -6;
+      this.compressor.knee.value = 6;
       this.compressor.ratio.value = 12;
-      this.compressor.attack.value = 0.002;
-      this.compressor.release.value = 0.16;
+      this.compressor.attack.value = 0.003;
+      this.compressor.release.value = 0.18;
 
-      // 6. Full-scale output ceiling (0.96)
+      // 3. Full-scale output ceiling (0.96)
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = 0.96;
 
-      this.preGain.connect(highpass);
-      highpass.connect(bodyWarmth);
-      bodyWarmth.connect(presence);
-      presence.connect(this.compressor);
+      this.preGain.connect(this.compressor);
       this.compressor.connect(this.masterGain);
       this.masterGain.connect(this.ctx.destination);
 
@@ -972,56 +977,79 @@ class PianoSynth {
 
       this.harmoniumSamplerBus = samplerBus;
 
+      // Dedicated 1.8s Concert-Hall Stereo Room Reverb for natural acoustic piano bloom
+      // Smooth 8ms onset ramp + warm 1-pole wood damping + organic polynomial decay (1 - a)^2.6
+      const hallSec = 1.8;
+      const hallLen = Math.floor(ctx.sampleRate * hallSec);
+      const hallBuf = ctx.createBuffer(2, hallLen, ctx.sampleRate);
+      const onsetSamples = ctx.sampleRate * 0.008;
+      for (let ch = 0; ch < 2; ch++) {
+        const out = hallBuf.getChannelData(ch);
+        let lp = 0;
+        for (let i = 0; i < hallLen; i++) {
+          const progress = i / hallLen;
+          const white = Math.random() * 2 - 1;
+          lp = lp * 0.72 + white * 0.28;
+          const ramp = Math.min(1, i / onsetSamples);
+          out[i] = lp * ramp * Math.pow(1 - progress, 2.6);
+        }
+      }
+
+      const hallConvolver = ctx.createConvolver();
+      hallConvolver.buffer = hallBuf;
+      const hallSend = ctx.createGain();
+      hallSend.gain.value = 0.16;
+      hallSend.connect(hallConvolver);
+      hallConvolver.connect(this.preGain);
+      this.pianoHallSend = hallSend;
+
       // Dedicated Stereo Buses for Real Salamander Yamaha C5 Piano Samples:
-      // 1) Concert Grand: pure stereo grand + subtle concert-hall room warmth
+      // 1) Concert Grand: pure uncolored stereo grand + 1.8s acoustic concert-hall room send
       const grandBus = ctx.createGain();
-      grandBus.gain.value = 1.12;
+      grandBus.gain.value = 1.0;
       grandBus.connect(this.preGain);
-      const grandRevSend = ctx.createGain();
-      grandRevSend.gain.value = 0.15;
-      grandBus.connect(grandRevSend);
-      grandRevSend.connect(reverbHp);
+      grandBus.connect(hallSend);
       this.pianoGrandBus = grandBus;
 
-      // 2) Warm Felt Piano: wool-felt muffler warmth (260 Hz woody body + intimate 1.75 kHz rolloff)
+      // 2) Warm Felt Piano: wool-felt muffler warmth (gentle 240 Hz wood + smooth 1.85 kHz rolloff)
       const feltBus = ctx.createGain();
-      feltBus.gain.value = 1.24;
+      feltBus.gain.value = 1.08;
       const feltWood = ctx.createBiquadFilter();
       feltWood.type = 'peaking';
-      feltWood.frequency.value = 260;
-      feltWood.Q.value = 0.9;
-      feltWood.gain.value = 3.2;
+      feltWood.frequency.value = 240;
+      feltWood.Q.value = 0.85;
+      feltWood.gain.value = 2.2;
       const feltMuffler = ctx.createBiquadFilter();
       feltMuffler.type = 'lowpass';
-      feltMuffler.frequency.value = 1750;
-      feltMuffler.Q.value = 0.55;
+      feltMuffler.frequency.value = 1850;
+      feltMuffler.Q.value = 0.45;
       feltBus.connect(feltWood);
       feltWood.connect(feltMuffler);
       feltMuffler.connect(this.preGain);
       const feltRevSend = ctx.createGain();
-      feltRevSend.gain.value = 0.22;
+      feltRevSend.gain.value = 1.25;
       feltMuffler.connect(feltRevSend);
-      feltRevSend.connect(reverbHp);
+      feltRevSend.connect(hallSend);
       this.pianoFeltBus = feltBus;
 
-      // 3) Casio Stage 00: punchy tight bass + bright 2.6 kHz stage presence for mixes
+      // 3) Casio Stage 00: articulate balanced stage grand that cuts cleanly over backing rhythms
       const stageBus = ctx.createGain();
-      stageBus.gain.value = 1.16;
+      stageBus.gain.value = 1.02;
       const stageTightBass = ctx.createBiquadFilter();
       stageTightBass.type = 'highpass';
-      stageTightBass.frequency.value = 115;
-      stageTightBass.Q.value = 0.7;
+      stageTightBass.frequency.value = 95;
+      stageTightBass.Q.value = 0.65;
       const stageSparkle = ctx.createBiquadFilter();
       stageSparkle.type = 'highshelf';
-      stageSparkle.frequency.value = 2600;
-      stageSparkle.gain.value = 3.6;
+      stageSparkle.frequency.value = 2800;
+      stageSparkle.gain.value = 2.4;
       stageBus.connect(stageTightBass);
       stageTightBass.connect(stageSparkle);
       stageSparkle.connect(this.preGain);
       const stageRevSend = ctx.createGain();
-      stageRevSend.gain.value = 0.1;
+      stageRevSend.gain.value = 0.7;
       stageSparkle.connect(stageRevSend);
-      stageRevSend.connect(reverbHp);
+      stageRevSend.connect(hallSend);
       this.pianoStageBus = stageBus;
     } catch {
       // Fallback safely to dry chamber if ConvolverNode is unavailable
@@ -1032,6 +1060,7 @@ class PianoSynth {
       this.pianoGrandBus = this.preGain;
       this.pianoFeltBus = this.preGain;
       this.pianoStageBus = this.preGain;
+      this.pianoHallSend = null;
     }
 
     this.harmoniumBus = bus;
@@ -1049,7 +1078,7 @@ class PianoSynth {
       existing.release(true);
     }
 
-    if (this.activeVoices.size >= 16) {
+    if (this.activeVoices.size >= 28) {
       const oldestKey = this.activeVoices.keys().next().value;
       if (oldestKey !== undefined) {
         const oldest = this.activeVoices.get(oldestKey);
@@ -1157,7 +1186,7 @@ class PianoSynth {
     if (!dest) return null;
 
     const now = ctx.currentTime;
-    const vel = Math.min(1.12, Math.max(0.24, velocity));
+    const vel = Math.min(1.0, Math.max(0.12, velocity));
     const isFelt = tone === 'felt-piano';
     const isStage = tone === 'stage-piano';
 
@@ -1168,38 +1197,60 @@ class PianoSynth {
     src.buffer = sample.buffer;
     src.playbackRate.setValueAtTime(playbackRate, now);
 
-    // Expressive velocity-to-brightness shaping (softer touch = mellower hammer tone)
+    // Expressive nonlinear hammer-felt brightness filter (Q=0.4 for zero harsh resonance)
     const velFilter = ctx.createBiquadFilter();
     velFilter.type = 'lowpass';
+    const baseCutoff = velocityToHammerCutoff(vel);
     const brightnessCutoff = isFelt
-      ? 1100 + vel * 1400
+      ? Math.min(3200, baseCutoff * 0.42)
       : isStage
-        ? 4200 + vel * 9000
-        : 2600 + vel * 10500;
-    velFilter.frequency.setValueAtTime(Math.min(15500, brightnessCutoff), now);
-    velFilter.Q.setValueAtTime(0.6, now);
+        ? Math.min(20000, baseCutoff * 1.15)
+        : Math.min(20000, baseCutoff);
+    velFilter.frequency.setValueAtTime(brightnessCutoff, now);
+    velFilter.Q.setValueAtTime(0.4, now);
 
     const noteGain = ctx.createGain();
-    const peak = Math.pow(vel, 0.85) * (isFelt ? 1.15 : 1.08);
-    const attackSec = isFelt ? 0.014 : 0.002;
+    const peak = velocityToAcousticGain(vel) * (isFelt ? 1.12 : 1.05);
 
-    noteGain.gain.setValueAtTime(0.0001, now);
-    noteGain.gain.linearRampToValueAtTime(peak, now + attackSec);
+    if (isFelt) {
+      // Soft wool-felt hammer onset
+      noteGain.gain.setValueAtTime(0.0001, now);
+      noteGain.gain.linearRampToValueAtTime(peak, now + 0.011);
+    } else {
+      // Preserve natural Yamaha C5 hammer transient at full clarity
+      noteGain.gain.setValueAtTime(peak, now);
+    }
+
+    // Subtle player-bench stereo image (bass gently left, treble gently right)
+    const panAmount = Math.max(-0.26, Math.min(0.26, ((midi - 60) / 36) * 0.24));
+    let outputNode: AudioNode = noteGain;
+    if (typeof ctx.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime(panAmount, now);
+      noteGain.connect(panner);
+      outputNode = panner;
+    }
 
     src.connect(velFilter);
     velFilter.connect(noteGain);
-    noteGain.connect(dest);
+    outputNode.connect(dest);
 
     const availableDur = Math.max(0.4, (sample.buffer.duration - sample.onsetSec) / playbackRate);
+    const registerDampSec = getPianoDamperReleaseSec(midi);
+    const effectiveDampSec = isFelt
+      ? Math.max(registerDampSec, 0.28)
+      : isStage
+        ? Math.min(registerDampSec, 0.28)
+        : registerDampSec;
+
     src.start(now, sample.onsetSec);
 
     if (fixedDurationSec !== null) {
-      const holdUntil = now + Math.min(availableDur - 0.15, Math.max(0.16, fixedDurationSec));
-      const releaseSec = isFelt ? 0.24 : isStage ? 0.14 : 0.19;
-      const endAt = holdUntil + releaseSec;
-      noteGain.gain.setValueAtTime(peak, Math.max(now + attackSec + 0.005, holdUntil));
-      noteGain.gain.exponentialRampToValueAtTime(0.0001, endAt);
-      src.stop(endAt + 0.03);
+      const holdUntil = now + Math.min(availableDur - 0.15, Math.max(0.14, fixedDurationSec));
+      const endAt = Math.min(now + availableDur, holdUntil + effectiveDampSec);
+      noteGain.gain.setValueAtTime(peak, Math.max(now + 0.015, holdUntil));
+      noteGain.gain.setTargetAtTime(0.0001, Math.max(now + 0.015, holdUntil), effectiveDampSec / 3);
+      src.stop(endAt + 0.05);
       return null;
     }
 
@@ -1217,12 +1268,13 @@ class PianoSynth {
         if (voice.released) return;
         voice.released = true;
         const t = ctx.currentTime;
-        const minRingUntil = Math.max(t, now + 0.06);
-        const dampSec = immediate ? 0.032 : isFelt ? 0.24 : isStage ? 0.14 : 0.19;
+        const minRingUntil = Math.max(t, now + 0.04);
+        const dampSec = immediate ? 0.03 : effectiveDampSec;
         try {
           noteGain.gain.cancelScheduledValues(minRingUntil);
-          noteGain.gain.setTargetAtTime(0.0001, minRingUntil, dampSec / 3.4);
-          src.stop(minRingUntil + dampSec + 0.05);
+          noteGain.gain.setValueAtTime(noteGain.gain.value, minRingUntil);
+          noteGain.gain.setTargetAtTime(0.0001, minRingUntil, dampSec / 3);
+          src.stop(minRingUntil + dampSec + 0.06);
         } catch {
           // ignore if sample already finished natural decay
         }
@@ -1776,12 +1828,15 @@ class PianoSynth {
     bellOsc.connect(bellGain);
     bellGain.connect(noteGain);
 
-    const peak = vel * 0.94;
-    const sustain = peak * 0.66;
+    const peak = velocityToAcousticGain(vel) * 0.72;
+    const sustain = peak * 0.64;
     noteGain.gain.setValueAtTime(0.0001, now);
-    noteGain.gain.linearRampToValueAtTime(peak, now + 0.006);
+    noteGain.gain.linearRampToValueAtTime(peak, now + 0.005);
     noteGain.gain.exponentialRampToValueAtTime(sustain, now + 0.14);
     noteGain.connect(this.preGain);
+    if (this.pianoHallSend) {
+      noteGain.connect(this.pianoHallSend);
+    }
 
     oscillators.forEach((o) => o.start(now));
     bellOsc.start(now);

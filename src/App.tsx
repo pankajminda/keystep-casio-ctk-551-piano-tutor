@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Award,
+  Bookmark,
   BookOpen,
   ChevronRight,
   Compass,
@@ -79,6 +80,11 @@ import {
   WesternTrackId,
 } from './data/guidedPath';
 import {
+  getLessonReviewStatus,
+  loadSavedLessonIds,
+  toggleSavedLessonId,
+} from './data/westernCourses';
+import {
   CalibrationProfile,
   GuideMode,
   HandFilter,
@@ -116,6 +122,8 @@ import {
 
 type AppTab = 'curriculum' | 'notation' | 'trinity' | 'drills' | 'ctk551' | 'tuner';
 type KeyFilter = 'all' | 'C Major' | 'G Major (1♯)' | 'F Major (1♭)' | 'A Minor';
+type LibraryHandFilter = 'all' | HandFilter;
+type LibraryStatusFilter = 'all' | 'not-tried' | 'due-review' | 'mastered' | 'saved';
 
 const GUIDE_MODE_STORAGE_KEY = 'keystep_ctk551_guide_mode_v1';
 const PLAY_MODE_STORAGE_KEY = 'keystep_ctk551_play_mode_v1';
@@ -317,13 +325,16 @@ export default function App() {
   });
   const [trinityFocus, setTrinityFocus] = useState<TrinityHubFocus | null>(null);
   const [drillsView, setDrillsView] = useState<WesternDrillsSubTab>('guru');
-  const [selectedStageId, setSelectedStageId] = useState<number | 'all'>(() => {
+  const [selectedStageId, setSelectedStageId] = useState<number | 'all' | 'saved'>(() => {
     const initialStore = loadLearnerStore();
     const nextIncomplete = LESSONS.find((l) => !initialStore.progress[l.id]?.completed);
     return nextIncomplete?.stageId ?? 1;
   });
   const [difficultyFilter, setDifficultyFilter] = useState<'all' | LessonDifficulty>('all');
   const [keyFilter, setKeyFilter] = useState<KeyFilter>('all');
+  const [handFilterLibrary, setHandFilterLibrary] = useState<LibraryHandFilter>('all');
+  const [statusFilterLibrary, setStatusFilterLibrary] = useState<LibraryStatusFilter>('all');
+  const [savedLessonIds, setSavedLessonIds] = useState<string[]>(() => loadSavedLessonIds());
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [showFiltersPopover, setShowFiltersPopover] = useState(false);
@@ -341,6 +352,7 @@ export default function App() {
     boolean | undefined
   >(undefined);
   const [activeLessonExamMode, setActiveLessonExamMode] = useState<boolean>(false);
+  const [activeLessonCheckpointMode, setActiveLessonCheckpointMode] = useState<boolean>(false);
   const [activeDrillConfig, setActiveDrillConfig] = useState<DrillConfig | null>(null);
   const [preferredInput, setPreferredInput] = useState<InputSource>('mic');
   const [preferredGuideMode, setPreferredGuideMode] = useState<GuideMode>(() =>
@@ -866,12 +878,17 @@ export default function App() {
     setShowCalibration(false);
   };
 
+  const handleToggleSaveLesson = (lessonId: string) => {
+    setSavedLessonIds((prev) => toggleSavedLessonId(prev, lessonId));
+  };
+
   const handleLessonComplete = (
     lessonId: string,
     accuracy: number,
     trickyMeasures: number[],
     elapsedMinutes: number,
-    difficultyTier?: LessonDifficulty
+    difficultyTier?: LessonDifficulty,
+    playMode?: PlayMode
   ) => {
     setStore((prev) => {
       let next = recordLessonResult(
@@ -880,7 +897,8 @@ export default function App() {
         accuracy,
         trickyMeasures,
         elapsedMinutes,
-        difficultyTier
+        difficultyTier,
+        playMode
       );
       if (activeDailySlotRef.current) {
         next = markGuidedDailySlotDone(next, activeDailySlotRef.current);
@@ -915,6 +933,7 @@ export default function App() {
       initialHandFilter?: HandFilter;
       initialAutoPlayOtherHand?: boolean;
       examMode?: boolean;
+      checkpointMode?: boolean;
     }
   ) => {
     if (inputOverride) setPreferredInput(inputOverride);
@@ -923,6 +942,7 @@ export default function App() {
     setActiveLessonHandOverride(handOptions?.initialHandFilter);
     setActiveLessonAutoPlayOtherHand(handOptions?.initialAutoPlayOtherHand);
     setActiveLessonExamMode(Boolean(handOptions?.examMode));
+    setActiveLessonCheckpointMode(Boolean(handOptions?.checkpointMode));
     setActiveLesson(lesson);
   };
 
@@ -932,6 +952,7 @@ export default function App() {
     setActiveLessonHandOverride(undefined);
     setActiveLessonAutoPlayOtherHand(undefined);
     setActiveLessonExamMode(false);
+    setActiveLessonCheckpointMode(false);
     setActiveLesson(lesson);
   };
 
@@ -950,7 +971,8 @@ export default function App() {
   const executeGuidedAction = (
     action: GuidedStepAction,
     dailySlot?: 'warmup' | 'main' | 'finale',
-    stepId?: string
+    stepId?: string,
+    options?: { isCheckpoint?: boolean }
   ) => {
     activeDailySlotRef.current = dailySlot ?? null;
 
@@ -960,7 +982,9 @@ export default function App() {
       if (resolved) {
         handleLaunchLesson(
           resolved,
-          midiState.hasHardwareDevice ? 'midi' : undefined
+          midiState.hasHardwareDevice ? 'midi' : undefined,
+          undefined,
+          options?.isCheckpoint ? { checkpointMode: true } : undefined
         );
       }
       return;
@@ -1082,13 +1106,31 @@ export default function App() {
 
   const isSearching = searchQuery.trim().length > 0;
 
-  // When searching, search across all stages automatically so users always find any song or lesson
+  const savedLessonSet = useMemo(() => new Set(savedLessonIds), [savedLessonIds]);
+
+  // When searching or viewing Saved/filtered status, search across all stages automatically
   const filteredLessons = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const isCrossStageFilter =
+      Boolean(q) || selectedStageId === 'saved' || statusFilterLibrary !== 'all';
+
     return LESSONS.filter((lesson) => {
       if (difficultyFilter !== 'all' && lesson.difficulty !== difficultyFilter) return false;
-      if (!q && selectedStageId !== 'all' && lesson.stageId !== selectedStageId) return false;
+      if (handFilterLibrary !== 'all' && lesson.defaultHands !== handFilterLibrary) return false;
       if (keyFilter !== 'all' && lesson.keySignature !== keyFilter) return false;
+      if (selectedStageId === 'saved' && !savedLessonSet.has(lesson.id)) return false;
+      if (!isCrossStageFilter && selectedStageId !== 'all' && lesson.stageId !== selectedStageId) {
+        return false;
+      }
+
+      if (statusFilterLibrary !== 'all') {
+        const rev = getLessonReviewStatus(store.progress[lesson.id]);
+        if (statusFilterLibrary === 'saved' && !savedLessonSet.has(lesson.id)) return false;
+        if (statusFilterLibrary === 'not-tried' && rev.status !== 'not-tried') return false;
+        if (statusFilterLibrary === 'due-review' && !rev.dueForReview) return false;
+        if (statusFilterLibrary === 'mastered' && rev.status !== 'mastered') return false;
+      }
+
       if (q) {
         const hay =
           `${lesson.title} ${lesson.subtitle} ${lesson.description} ${lesson.difficulty} ${lesson.keySignature ?? ''}`.toLowerCase();
@@ -1096,7 +1138,16 @@ export default function App() {
       }
       return true;
     });
-  }, [difficultyFilter, selectedStageId, keyFilter, searchQuery]);
+  }, [
+    difficultyFilter,
+    handFilterLibrary,
+    keyFilter,
+    savedLessonSet,
+    searchQuery,
+    selectedStageId,
+    statusFilterLibrary,
+    store.progress,
+  ]);
 
   // Full-screen Practice Studio Mode
   if (activeLesson) {
@@ -1136,6 +1187,7 @@ export default function App() {
             setActiveLessonHandOverride(undefined);
             setActiveLessonAutoPlayOtherHand(undefined);
             setActiveLessonExamMode(false);
+            setActiveLessonCheckpointMode(false);
             setActiveDrillConfig(null);
           }}
           onOpenCalibration={() => setShowCalibration(true)}
@@ -1148,6 +1200,7 @@ export default function App() {
           saPitchClass={indianSaPitchClass}
           onChangeSaPitchClass={handleChangeIndianSa}
           examMode={activeLessonExamMode}
+          checkpointMode={activeLessonCheckpointMode}
           rescueSourceLesson={rescueSourceLesson}
           onLaunchRescueDrill={(drillLesson, sourceLesson, measures, focusReason) => {
             setRescueSourceLesson({ lesson: sourceLesson, measures, focusReason });
@@ -1155,6 +1208,7 @@ export default function App() {
             setActiveLessonHandOverride(undefined);
             setActiveLessonAutoPlayOtherHand(undefined);
             setActiveLessonExamMode(false);
+            setActiveLessonCheckpointMode(false);
             setActiveLessonTier(drillLesson.difficulty);
             setActiveLesson(drillLesson);
           }}
@@ -1172,6 +1226,7 @@ export default function App() {
             setActiveLessonHandOverride(undefined);
             setActiveLessonAutoPlayOtherHand(undefined);
             setActiveLessonExamMode(false);
+            setActiveLessonCheckpointMode(false);
             setActiveLessonTier(next.difficulty);
             setActiveLesson(next);
           }}
@@ -1215,7 +1270,10 @@ export default function App() {
   const guidedProgressPct = Math.round(
     (activeGuided.completedSteps / Math.max(1, activeGuided.totalSteps)) * 100
   );
-  const activeFilterCount = keyFilter !== 'all' ? 1 : 0;
+  const activeFilterCount =
+    (keyFilter !== 'all' ? 1 : 0) +
+    (handFilterLibrary !== 'all' ? 1 : 0) +
+    (statusFilterLibrary !== 'all' ? 1 : 0);
   const isBollywoodView = activeTab === 'curriculum' && selectedStageId === 8 && learnView === 'library';
   const showGuidedHero = !isBollywoodView && learnView === 'guided';
   const guidedActiveLesson =
@@ -2624,6 +2682,8 @@ export default function App() {
                 learningStyle="western"
                 westernTrack={westernTrack}
                 onChangeWesternTrack={handleChangeWesternTrack}
+                savedLessonIds={savedLessonIds}
+                onToggleSaveLesson={handleToggleSaveLesson}
                 onExecuteAction={executeGuidedAction}
                 onSelectStartingPhase={handleSelectStartingPhase}
                 onOpenCalibration={() => setShowCalibration(true)}
@@ -2754,22 +2814,85 @@ export default function App() {
                     <span className="sm:hidden">Import</span>
                   </button>
 
-                  {/* Filters Popover (Key Signature + Guide/Play Mode Defaults) */}
+                  {/* Filters Popover (Hand + Status + Key Signature + Studio Defaults) */}
                   {showFiltersPopover && (
                     <div className="absolute right-0 top-12 z-30 w-72 sm:w-80 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl p-4 space-y-4">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-bold text-slate-900 dark:text-white">
                           Library &amp; Studio Defaults
                         </span>
-                        {keyFilter !== 'all' && (
+                        {activeFilterCount > 0 && (
                           <button
                             type="button"
-                            onClick={() => setKeyFilter('all')}
+                            onClick={() => {
+                              setKeyFilter('all');
+                              setHandFilterLibrary('all');
+                              setStatusFilterLibrary('all');
+                            }}
                             className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
                           >
-                            Reset
+                            Reset all
                           </button>
                         )}
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          Hand
+                        </div>
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {(
+                            [
+                              { id: 'all', label: 'All' },
+                              { id: 'right', label: 'Right' },
+                              { id: 'left', label: 'Left' },
+                              { id: 'both', label: 'Both' },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setHandFilterLibrary(opt.id)}
+                              className={`min-h-[32px] px-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                                handFilterLibrary === opt.id
+                                  ? 'bg-sky-600 text-white'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          Progress Status
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(
+                            [
+                              { id: 'all', label: 'All' },
+                              { id: 'not-tried', label: 'Not tried' },
+                              { id: 'due-review', label: 'Needs review' },
+                              { id: 'mastered', label: 'Mastered' },
+                              { id: 'saved', label: 'Saved' },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setStatusFilterLibrary(opt.id)}
+                              className={`min-h-[32px] px-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                                statusFilterLibrary === opt.id
+                                  ? 'bg-sky-600 text-white'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
                       </div>
 
                       <div className="space-y-2">
@@ -2842,12 +2965,34 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Clean Underlined Stage Tab Strip */}
+              {/* Clean Underlined Stage Tab Strip (with Saved Queue Tab) */}
               <div
                 className="flex items-center gap-5 overflow-x-auto border-b border-slate-200 dark:border-slate-800 no-scrollbar"
                 role="tablist"
                 aria-label="Learning stages"
               >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={!isSearching && selectedStageId === 'saved'}
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSelectedStageId('saved');
+                  }}
+                  className={`pb-3 inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    !isSearching && selectedStageId === 'saved'
+                      ? 'border-sky-500 text-slate-900 dark:text-white'
+                      : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Bookmark className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Saved</span>
+                  {savedLessonIds.length > 0 && (
+                    <span className="font-mono text-[11px] tabular-nums text-sky-600 dark:text-sky-400">
+                      ({savedLessonIds.length})
+                    </span>
+                  )}
+                </button>
                 {CURRICULUM_STAGES.map((stage) => {
                   const active = !isSearching && selectedStageId === stage.id;
                   return (
@@ -2964,21 +3109,28 @@ export default function App() {
               {visibleStages.length === 0 ? (
                 <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center">
                   <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                    No matching lessons found
+                    {selectedStageId === 'saved'
+                      ? 'No saved songs or lessons yet'
+                      : 'No matching lessons found'}
                   </p>
                   <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    Try clearing your search or switching difficulty or key filters.
+                    {selectedStageId === 'saved'
+                      ? 'Tap the bookmark icon on any lesson or course step to pin your weekly practice queue here.'
+                      : 'Try clearing your search or resetting hand, status, difficulty, or key filters.'}
                   </p>
                   <button
                     type="button"
                     onClick={() => {
                       setDifficultyFilter('all');
                       setKeyFilter('all');
+                      setHandFilterLibrary('all');
+                      setStatusFilterLibrary('all');
                       setSearchQuery('');
+                      if (selectedStageId === 'saved') setSelectedStageId('all');
                     }}
                     className="mt-4 inline-flex min-h-[40px] items-center rounded-xl bg-sky-600 px-4 text-xs font-semibold text-white hover:bg-sky-500 cursor-pointer"
                   >
-                    Reset Filters
+                    {selectedStageId === 'saved' ? 'Browse All Stages' : 'Reset Filters'}
                   </button>
                 </div>
               ) : (
@@ -3011,26 +3163,44 @@ export default function App() {
                           {stageLessons.map((lesson) => {
                             const prog = store.progress[lesson.id];
                             const stars = prog?.stars ?? 0;
+                            const isSaved = savedLessonSet.has(lesson.id);
+                            const reviewInfo = getLessonReviewStatus(prog);
 
                             return (
-                              <button
+                              <div
                                 key={lesson.id}
-                                type="button"
-                                onClick={() => handleLaunchLesson(lesson)}
-                                className="w-full flex items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
+                                className="flex items-center justify-between gap-2 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
                               >
-                                <div className="min-w-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleLaunchLesson(lesson)}
+                                  className="min-w-0 flex-1 text-left cursor-pointer py-0.5"
+                                >
                                   <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                                     {lesson.title}
                                   </div>
-                                  <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 truncate">
+                                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                                     <span className={`font-medium ${getDifficultyTextClasses(lesson.difficulty)}`}>
                                       {lesson.difficulty}
                                     </span>
                                     <span aria-hidden="true">·</span>
-                                    <span>{lesson.keySignature ?? 'C Major'}</span>
+                                    <span>
+                                      {lesson.defaultHands === 'both'
+                                        ? 'Both'
+                                        : lesson.defaultHands === 'left'
+                                          ? 'LH'
+                                          : 'RH'}
+                                    </span>
                                     <span aria-hidden="true">·</span>
                                     <span className="font-mono tabular-nums">{lesson.tempoBpm} BPM</span>
+                                    {reviewInfo.dueForReview && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span className="font-medium text-amber-600 dark:text-amber-400">
+                                          Needs refresh
+                                        </span>
+                                      </>
+                                    )}
                                   </div>
                                   <div className="mt-1.5 flex items-center gap-0.5">
                                     {[1, 2, 3].map((st) => (
@@ -3044,9 +3214,35 @@ export default function App() {
                                       />
                                     ))}
                                   </div>
+                                </button>
+
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleSaveLesson(lesson.id)}
+                                    aria-label={isSaved ? `Remove ${lesson.title} from Saved` : `Save ${lesson.title}`}
+                                    aria-pressed={isSaved}
+                                    className={`inline-flex h-10 w-10 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                                      isSaved
+                                        ? 'text-sky-600 dark:text-sky-400 bg-sky-500/10'
+                                        : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                                    }`}
+                                  >
+                                    <Bookmark
+                                      className={`h-4 w-4 ${isSaved ? 'fill-current' : ''}`}
+                                      aria-hidden="true"
+                                    />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleLaunchLesson(lesson)}
+                                    aria-label={`Open ${lesson.title}`}
+                                    className="inline-flex h-10 w-8 items-center justify-center text-slate-400 cursor-pointer"
+                                  >
+                                    <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                                  </button>
                                 </div>
-                                <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
-                              </button>
+                              </div>
                             );
                           })}
                         </div>
@@ -3057,37 +3253,66 @@ export default function App() {
                             const prog = store.progress[lesson.id];
                             const stars = prog?.stars ?? 0;
                             const isNext = lesson.id === recommendedLesson.id;
+                            const isSaved = savedLessonSet.has(lesson.id);
+                            const reviewInfo = getLessonReviewStatus(prog);
 
                             return (
-                              <button
+                              <div
                                 key={lesson.id}
-                                type="button"
-                                onClick={() => handleLaunchLesson(lesson)}
-                                className={`group text-left rounded-2xl border p-5 transition-colors flex flex-col justify-between min-h-[126px] cursor-pointer ${
+                                className={`group relative rounded-2xl border p-5 transition-colors flex flex-col justify-between min-h-[126px] ${
                                   isNext
                                     ? 'border-sky-500/60 bg-white dark:bg-slate-900 hover:border-sky-400'
                                     : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
                                 }`}
                               >
-                                <div>
-                                  <h4 className="text-[15px] font-semibold leading-snug text-slate-900 dark:text-white group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors">
-                                    {lesson.title}
-                                  </h4>
-                                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                                    <span className={`font-medium ${getDifficultyTextClasses(lesson.difficulty)}`}>
-                                      {lesson.difficulty}
-                                    </span>
-                                    <span aria-hidden="true">·</span>
-                                    <span>{lesson.keySignature ?? 'C Major'}</span>
-                                    <span aria-hidden="true">·</span>
-                                    <span>
-                                      {lesson.defaultHands === 'both'
-                                        ? 'Both Hands'
-                                        : lesson.defaultHands === 'left'
-                                          ? 'Left Hand'
-                                          : 'Right Hand'}
-                                    </span>
-                                  </div>
+                                <div className="flex items-start justify-between gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleLaunchLesson(lesson)}
+                                    className="text-left flex-1 min-w-0 cursor-pointer"
+                                  >
+                                    <h4 className="text-[15px] font-semibold leading-snug text-slate-900 dark:text-white group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors">
+                                      {lesson.title}
+                                    </h4>
+                                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                                      <span className={`font-medium ${getDifficultyTextClasses(lesson.difficulty)}`}>
+                                        {lesson.difficulty}
+                                      </span>
+                                      <span aria-hidden="true">·</span>
+                                      <span>{lesson.keySignature ?? 'C Major'}</span>
+                                      <span aria-hidden="true">·</span>
+                                      <span>
+                                        {lesson.defaultHands === 'both'
+                                          ? 'Both Hands'
+                                          : lesson.defaultHands === 'left'
+                                            ? 'Left Hand'
+                                            : 'Right Hand'}
+                                      </span>
+                                    </div>
+                                    {reviewInfo.dueForReview && (
+                                      <p className="mt-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                                        {reviewInfo.reviewReason}
+                                      </p>
+                                    )}
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleSaveLesson(lesson.id)}
+                                    aria-label={isSaved ? `Remove ${lesson.title} from Saved` : `Save ${lesson.title}`}
+                                    aria-pressed={isSaved}
+                                    title={isSaved ? 'Saved in your queue' : 'Save for later'}
+                                    className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors shrink-0 cursor-pointer ${
+                                      isSaved
+                                        ? 'text-sky-600 dark:text-sky-400 bg-sky-500/10'
+                                        : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                    }`}
+                                  >
+                                    <Bookmark
+                                      className={`h-3.5 w-3.5 ${isSaved ? 'fill-current' : ''}`}
+                                      aria-hidden="true"
+                                    />
+                                  </button>
                                 </div>
 
                                 <div className="mt-4 flex items-center justify-between gap-2">
@@ -3112,11 +3337,16 @@ export default function App() {
                                     )}
                                   </div>
 
-                                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 group-hover:bg-sky-500/10 group-hover:text-sky-500 transition-colors">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleLaunchLesson(lesson)}
+                                    aria-label={`Play ${lesson.title}`}
+                                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-sky-500/10 hover:text-sky-500 transition-colors cursor-pointer"
+                                  >
                                     <Play className="h-3.5 w-3.5 fill-current" />
-                                  </span>
+                                  </button>
                                 </div>
-                              </button>
+                              </div>
                             );
                           })}
                         </div>

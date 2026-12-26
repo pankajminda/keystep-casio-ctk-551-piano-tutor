@@ -19,16 +19,20 @@ import {
   WesternTrackId,
 } from '../data/guidedPath';
 import { LearnerStore, LearningStyle } from '../types/music';
+import { WesternCoursesSection } from './WesternCoursesSection';
 
 interface GuidedPathViewProps {
   store: LearnerStore;
   learningStyle?: LearningStyle;
   westernTrack?: WesternTrackId;
   onChangeWesternTrack?: (track: WesternTrackId) => void;
+  savedLessonIds?: string[];
+  onToggleSaveLesson?: (lessonId: string) => void;
   onExecuteAction: (
     action: GuidedStepAction,
     dailySlot?: 'warmup' | 'main' | 'finale',
-    stepId?: string
+    stepId?: string,
+    options?: { isCheckpoint?: boolean }
   ) => void;
   onSelectStartingPhase: (phase: 1 | 2 | 3 | 4 | 5) => void;
   onOpenCalibration: () => void;
@@ -65,6 +69,8 @@ export const GuidedPathView: React.FC<GuidedPathViewProps> = ({
   learningStyle = 'western',
   westernTrack = 'complete',
   onChangeWesternTrack,
+  savedLessonIds = [],
+  onToggleSaveLesson,
   onExecuteAction,
   onSelectStartingPhase,
   onOpenCalibration,
@@ -189,7 +195,7 @@ export const GuidedPathView: React.FC<GuidedPathViewProps> = ({
                       : 'text-slate-500 dark:text-slate-400'
                   }`}
                 >
-                  5 Phases · Complete Curriculum
+                  6 Short Courses · 1-Sitting Units
                 </span>
                 {!isChordFastTrack && (
                   <span className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">
@@ -198,10 +204,10 @@ export const GuidedPathView: React.FC<GuidedPathViewProps> = ({
                 )}
               </div>
               <div className="mt-1 font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                Complete Piano Path
+                Complete Piano Courses
               </div>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Middle C, staff reading, scales, classical pieces, Bollywood &amp; Trinity Grades Initial–5.
+                First steps, scales, chords, two hands, pieces &amp; Trinity prep — with unit checkpoints.
               </p>
             </button>
 
@@ -242,6 +248,21 @@ export const GuidedPathView: React.FC<GuidedPathViewProps> = ({
         </section>
       )}
 
+      {/* Western Modular Courses (6 short courses -> 1-sitting units -> Checkpoints) */}
+      {!isIndian && !isChordFastTrack ? (
+        <WesternCoursesSection
+          store={store}
+          savedLessonIds={savedLessonIds}
+          onToggleSaveLesson={(id) => onToggleSaveLesson?.(id)}
+          onExecuteAction={onExecuteAction}
+          onOpenTrackPicker={
+            onChangeWesternTrack && hasChosenTrack
+              ? () => setShowTrackPicker((v) => !v)
+              : undefined
+          }
+        />
+      ) : (
+      <>
       {/* First-Visit Quick Level Setup (auto-shown once for brand-new learners, or when toggled) */}
       {(isBrandNew || (showLevelPicker && !isChordFastTrack)) && (
         <section
@@ -572,6 +593,8 @@ export const GuidedPathView: React.FC<GuidedPathViewProps> = ({
           })}
         </div>
       </section>
+      </>
+      )}
     </div>
   );
 };
