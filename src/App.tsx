@@ -53,7 +53,9 @@ import { ToolSwitcherBar } from './components/ToolSwitcherBar';
 import { TrinityExamHub, TrinityHubFocus } from './components/trinity/TrinityExamHub';
 import {
   deleteImportedSong,
+  isSupportedSongFile,
   loadImportedSongs,
+  parseSongFile,
   saveImportedSong,
 } from './utils/songImporter';
 import { APP_INFO } from './constants/appInfo';
@@ -368,6 +370,10 @@ export default function App() {
   const [showAndroidMidiGuide, setShowAndroidMidiGuide] = useState(false);
   const [showSongImportModal, setShowSongImportModal] = useState(false);
   const [importedSongs, setImportedSongs] = useState<Lesson[]>(() => loadImportedSongs());
+  const [globalDragActive, setGlobalDragActive] = useState(false);
+  const [isImportingDroppedFile, setIsImportingDroppedFile] = useState(false);
+  const globalDragDepthRef = useRef(0);
+  const handleGlobalSongDropRef = useRef<(file: File) => Promise<void>>(async () => {});
   const [rescueSourceLesson, setRescueSourceLesson] = useState<{
     lesson: Lesson;
     measures: number[];
@@ -1149,6 +1155,107 @@ export default function App() {
     store.progress,
   ]);
 
+  // Global drag-and-drop MIDI / KAR / MusicXML anywhere in KeyStep (when import modal is closed)
+  handleGlobalSongDropRef.current = async (file: File) => {
+    if (!isSupportedSongFile(file.name)) {
+      setSyncNotice('Unsupported file — drop a .mid, .midi, .kar, .musicxml, or .xml song');
+      return;
+    }
+    setIsImportingDroppedFile(true);
+    try {
+      const summary = await parseSongFile(file, 'auto');
+      const updated = saveImportedSong(summary.lesson);
+      setImportedSongs(updated);
+      setSyncNotice(`Imported "${summary.lesson.title}" (${summary.lesson.steps.length} steps)`);
+      handleLaunchLesson(
+        summary.lesson,
+        midiState.hasHardwareDevice ? 'midi' : undefined,
+        summary.lesson.difficulty
+      );
+    } catch (err) {
+      setSyncNotice(err instanceof Error ? err.message : 'Could not import dropped song file');
+    } finally {
+      setIsImportingDroppedFile(false);
+    }
+  };
+
+  useEffect(() => {
+    if (showSongImportModal) {
+      globalDragDepthRef.current = 0;
+      setGlobalDragActive(false);
+      return;
+    }
+
+    const hasFiles = (e: DragEvent) =>
+      Array.from(e.dataTransfer?.types ?? []).includes('Files');
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      globalDragDepthRef.current += 1;
+      setGlobalDragActive(true);
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = 'copy';
+      }
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      globalDragDepthRef.current = Math.max(0, globalDragDepthRef.current - 1);
+      if (globalDragDepthRef.current === 0) {
+        setGlobalDragActive(false);
+      }
+    };
+
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      globalDragDepthRef.current = 0;
+      setGlobalDragActive(false);
+      const file = e.dataTransfer?.files?.[0];
+      if (file) {
+        void handleGlobalSongDropRef.current(file);
+      }
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [showSongImportModal]);
+
+  const globalDropOverlay =
+    globalDragActive || isImportingDroppedFile ? (
+      <div
+        className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-6"
+        aria-live="polite"
+      >
+        <div className="w-full max-w-md rounded-2xl border-2 border-dashed border-sky-400/90 bg-white/95 dark:bg-slate-900/95 px-8 py-9 text-center shadow-2xl">
+          <div className="mx-auto mb-3.5 h-12 w-12 rounded-xl bg-sky-500/12 border border-sky-500/30 flex items-center justify-center text-sky-500 dark:text-sky-400">
+            <FileMusic className="h-6 w-6" aria-hidden="true" />
+          </div>
+          <p className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+            {isImportingDroppedFile ? 'Preparing song & smart fingerings…' : 'Drop song to play instantly'}
+          </p>
+          <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400">
+            Supports MIDI (.mid, .midi, .kar) and MusicXML (.musicxml, .xml) · Parsed locally
+          </p>
+        </div>
+      </div>
+    ) : null;
+
   // Full-screen Practice Studio Mode
   if (activeLesson) {
     const canonicalActiveId = activeLesson.baseLessonId ?? activeLesson.id;
@@ -1259,6 +1366,7 @@ export default function App() {
         />
 
         <OfflineIndicator />
+        {globalDropOverlay}
       </>
     );
   }
@@ -3576,6 +3684,7 @@ export default function App() {
       />
 
       <OfflineIndicator />
+      {globalDropOverlay}
     </div>
   );
 }

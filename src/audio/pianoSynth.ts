@@ -341,6 +341,17 @@ function velocityToHammerCutoff(velocity: number): number {
   return 900 + 19100 * Math.pow(v, 1.7);
 }
 
+/**
+ * Subtle Railsback concert grand stretch tuning curve (in cents):
+ * Compensates for real piano string inharmonicity by gently widening bass (-11c) and treble (+8c)
+ * while keeping the central singing register near A4 pure.
+ */
+function getConcertStretchCents(midi: number): number {
+  const offset = (midi - 69) / 36;
+  const curved = offset * offset * Math.sign(offset);
+  return Math.max(-12, Math.min(14, curved * 11 + offset * 2.2));
+}
+
 function findUpwardZeroCrossing(data: Float32Array, targetIndex: number, windowSamples: number): number {
   const start = Math.max(1, targetIndex - windowSamples);
   const end = Math.min(data.length - 1, targetIndex + windowSamples);
@@ -525,7 +536,11 @@ class PianoSynth {
   }
 
   public setSustainPedal(down: boolean): void {
+    const changed = down !== this.sustainPedalDown;
     this.sustainPedalDown = down;
+    if (changed) {
+      this.playPedalMechanismSound(down);
+    }
     if (!down) {
       for (const [midi, voice] of this.activeVoices.entries()) {
         if (voice.sustainedByPedal) {
@@ -534,6 +549,125 @@ class PianoSynth {
         }
       }
     }
+  }
+
+  /**
+   * Subtle acoustic felt-rail lift/drop breath when the sustain pedal engages or releases.
+   */
+  private playPedalMechanismSound(down: boolean): void {
+    if (!this.ctx || !this.preGain || !this.hammerNoiseBuffer) return;
+    if (this.tone !== 'grand-piano' && this.tone !== 'felt-piano') return;
+    if (this.ctx.state !== 'running') return;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.hammerNoiseBuffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(down ? 185 : 125, now);
+    filter.Q.setValueAtTime(0.65, now);
+
+    const gain = ctx.createGain();
+    const peak = this.tone === 'felt-piano' ? 0.028 : 0.021;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(peak, now + (down ? 0.014 : 0.009));
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.054);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.preGain);
+    if (down && this.pianoHallSend) {
+      gain.connect(this.pianoHallSend);
+    }
+
+    noise.start(now);
+    noise.stop(now + 0.058);
+  }
+
+  /**
+   * Quiet sympathetic string resonance bloom routed into the concert-hall chamber whenever
+   * the sustain pedal is held or multiple voices overlap across the open soundboard.
+   */
+  private triggerSympatheticResonance(
+    ctx: AudioContext,
+    midi: number,
+    velocity: number,
+    stretchCents: number,
+    isFelt: boolean
+  ): void {
+    if (!this.pianoHallSend) return;
+    if (!this.sustainPedalDown && this.activeVoices.size < 1) return;
+    if (midi > 84) return;
+
+    const now = ctx.currentTime;
+    const fundamental = midiToFreq(midi) * Math.pow(2, stretchCents / 1200);
+    const pedalFactor = this.sustainPedalDown ? 1.55 : 0.72;
+    const densityFactor = Math.min(1.25, 0.78 + this.activeVoices.size * 0.12);
+    const baseGain =
+      Math.min(0.026, velocityToAcousticGain(velocity) * (isFelt ? 0.014 : 0.019) * pedalFactor * densityFactor);
+    if (baseGain < 0.001) return;
+
+    const partials: Array<{ ratio: number; weight: number; decaySec: number }> = [
+      { ratio: 2, weight: 0.68, decaySec: this.sustainPedalDown ? 2.15 : 1.35 },
+      { ratio: 3, weight: 0.32, decaySec: this.sustainPedalDown ? 1.65 : 1.05 },
+    ];
+
+    for (const partial of partials) {
+      const freq = fundamental * partial.ratio;
+      if (freq > 3800) continue;
+
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+
+      const pGain = ctx.createGain();
+      const target = baseGain * partial.weight;
+      pGain.gain.setValueAtTime(0.0001, now);
+      pGain.gain.linearRampToValueAtTime(target, now + 0.045);
+      pGain.gain.setTargetAtTime(0.0001, now + 0.05, partial.decaySec / 3.2);
+
+      osc.connect(pGain);
+      pGain.connect(this.pianoHallSend);
+
+      osc.start(now);
+      osc.stop(now + partial.decaySec + 0.12);
+    }
+  }
+
+  /**
+   * Whisper-quiet felt damper cushion sound when a held key below E6 (MIDI 88) releases.
+   */
+  private playDamperReleaseSound(
+    ctx: AudioContext,
+    dest: AudioNode,
+    midi: number,
+    isFelt: boolean
+  ): void {
+    if (!this.hammerNoiseBuffer || midi >= 88) return;
+    const now = ctx.currentTime;
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.hammerNoiseBuffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    const cutoff = Math.max(175, Math.min(410, (isFelt ? 210 : 255) + (midi - 48) * 2.4));
+    filter.frequency.setValueAtTime(cutoff, now);
+    filter.Q.setValueAtTime(0.5, now);
+
+    const gain = ctx.createGain();
+    const peak = isFelt ? 0.026 : 0.018;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(peak, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.036);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(dest);
+
+    noise.start(now);
+    noise.stop(now + 0.042);
   }
 
   /**
@@ -1192,10 +1326,14 @@ class PianoSynth {
 
     const semitoneDiff = midi - sample.midi;
     const playbackRate = Math.pow(2, semitoneDiff / 12);
+    const stretchCents = isStage ? 0 : getConcertStretchCents(midi);
 
     const src = ctx.createBufferSource();
     src.buffer = sample.buffer;
     src.playbackRate.setValueAtTime(playbackRate, now);
+    if (stretchCents !== 0 && src.detune) {
+      src.detune.setValueAtTime(stretchCents, now);
+    }
 
     // Expressive nonlinear hammer-felt brightness filter (Q=0.4 for zero harsh resonance)
     const velFilter = ctx.createBiquadFilter();
@@ -1234,6 +1372,11 @@ class PianoSynth {
     src.connect(velFilter);
     velFilter.connect(noteGain);
     outputNode.connect(dest);
+
+    // Sympathetic open-soundboard harmonic shimmer on acoustic grand & felt pianos
+    if (!isStage) {
+      this.triggerSympatheticResonance(ctx, midi, vel, stretchCents, isFelt);
+    }
 
     const availableDur = Math.max(0.4, (sample.buffer.duration - sample.onsetSec) / playbackRate);
     const registerDampSec = getPianoDamperReleaseSec(midi);
@@ -1275,6 +1418,9 @@ class PianoSynth {
           noteGain.gain.setValueAtTime(noteGain.gain.value, minRingUntil);
           noteGain.gain.setTargetAtTime(0.0001, minRingUntil, dampSec / 3);
           src.stop(minRingUntil + dampSec + 0.06);
+          if (!immediate && !isStage && t - now >= 0.09) {
+            this.playDamperReleaseSound(ctx, dest, midi, isFelt);
+          }
         } catch {
           // ignore if sample already finished natural decay
         }

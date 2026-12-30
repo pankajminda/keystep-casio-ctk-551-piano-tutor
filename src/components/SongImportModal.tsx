@@ -152,7 +152,7 @@ export const SongImportModal: React.FC<SongImportModalProps> = ({
                 Import Your Own Song
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Standard MIDI (.mid) or MusicXML (.musicxml / .xml) — parsed locally
+                Standard MIDI (.mid / .midi / .kar) or MusicXML (.musicxml / .xml) — parsed locally
               </p>
             </div>
           </div>
@@ -191,7 +191,7 @@ export const SongImportModal: React.FC<SongImportModalProps> = ({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".mid,.midi,.musicxml,.xml"
+              accept=".mid,.midi,.kar,.musicxml,.xml"
               className="hidden"
               onChange={(e) => {
                 handleChooseFile(e.target.files?.[0]);
@@ -203,10 +203,10 @@ export const SongImportModal: React.FC<SongImportModalProps> = ({
               aria-hidden="true"
             />
             <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-              {selectedFile ? selectedFile.name : 'Drop a MIDI or MusicXML file here'}
+              {selectedFile ? selectedFile.name : 'Drop a MIDI (.mid / .kar) or MusicXML file here'}
             </p>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Turns any piano song into Wait Mode, falling notes, hand isolation &amp; fingerings
+              Auto-computes ergonomic fingerings, crossovers, hand isolation &amp; Wait Mode
             </p>
             <button
               type="button"

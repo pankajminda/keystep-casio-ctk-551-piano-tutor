@@ -1,4 +1,5 @@
 import { HandFilter, Lesson, LessonDifficulty, LessonStep } from '../types/music';
+import { planBiomechanicalFingerings } from './fingeringPlanner';
 
 type StepNote = LessonStep['notes'][number];
 
@@ -46,69 +47,11 @@ function normalizeDuration(beats: number): number {
 
 function cleanSongTitle(raw: string): string {
   return raw
-    .replace(/\.(mid|midi|musicxml|xml)$/i, '')
+    .replace(/\.(mid|midi|kar|musicxml|xml)$/i, '')
     .replace(/[_-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 64) || 'Imported Song';
-}
-
-function assignErgonomicFingers(
-  items: Array<{ midi: number; finger?: 1 | 2 | 3 | 4 | 5 }>,
-  hand: 'right' | 'left',
-  anchorMidi: number
-): StepNote[] {
-  const sorted = [...items].sort((a, b) => a.midi - b.midi).slice(0, 4);
-
-  if (sorted.length >= 3) {
-    const chordFingers: (1 | 2 | 3 | 4 | 5)[] =
-      hand === 'right' ? [1, 3, 5, 5] : [5, 3, 1, 1];
-    return sorted.map((item, idx) => ({
-      midi: item.midi,
-      hand,
-      finger: item.finger ?? chordFingers[Math.min(idx, chordFingers.length - 1)],
-    }));
-  }
-  if (sorted.length === 2) {
-    return [
-      {
-        midi: sorted[0].midi,
-        hand,
-        finger: sorted[0].finger ?? (hand === 'right' ? 1 : 5),
-      },
-      {
-        midi: sorted[1].midi,
-        hand,
-        finger: sorted[1].finger ?? (hand === 'right' ? 5 : 1),
-      },
-    ];
-  }
-
-  const single = sorted[0];
-  if (single.finger) {
-    return [{ midi: single.midi, hand, finger: single.finger }];
-  }
-
-  const delta = single.midi - anchorMidi;
-  let finger: 1 | 2 | 3 | 4 | 5;
-  if (hand === 'right') {
-    if (delta <= 0) finger = 1;
-    else if (delta <= 2) finger = 2;
-    else if (delta <= 4) finger = 3;
-    else if (delta <= 6) finger = 4;
-    else if (delta <= 8) finger = 5;
-    else {
-      const mod = ((delta % 12) + 12) % 12;
-      finger = mod <= 1 ? 1 : mod <= 3 ? 2 : mod <= 5 ? 3 : mod <= 8 ? 4 : 5;
-    }
-  } else {
-    if (delta <= 0) finger = 5;
-    else if (delta <= 2) finger = 4;
-    else if (delta <= 4) finger = 3;
-    else if (delta <= 6) finger = 2;
-    else finger = 1;
-  }
-  return [{ midi: single.midi, hand, finger }];
 }
 
 function keySigFromFifths(fifths: number): Lesson['keySignature'] {
@@ -212,9 +155,17 @@ function buildLessonFromRawNotes(params: {
   const wasTrimmed = buckets.length > MAX_STEPS;
   const trimmedBuckets = buckets.slice(0, MAX_STEPS);
 
-  const firstRh = trimmedBuckets.find((b) => b.rh.length > 0)?.rh[0]?.midi ?? 60;
-  const firstLh = trimmedBuckets.find((b) => b.lh.length > 0)?.lh[0]?.midi ?? 48;
   const beatsPerMeasure = Math.max(2, Math.min(6, timeSignature[0] || 4));
+
+  // Run phrase-level dynamic-programming biomechanical fingering planner per hand
+  const rhPlanned = planBiomechanicalFingerings(
+    trimmedBuckets.map((b) => b.rh),
+    'right'
+  );
+  const lhPlanned = planBiomechanicalFingerings(
+    trimmedBuckets.map((b) => b.lh),
+    'left'
+  );
 
   let minMidi = 96;
   let maxMidi = 36;
@@ -226,26 +177,22 @@ function buildLessonFromRawNotes(params: {
     const notesOut: StepNote[] = [];
     const seen = new Set<number>();
 
-    if (bucket.rh.length > 0) {
-      for (const nt of assignErgonomicFingers(bucket.rh, 'right', firstRh)) {
-        if (!seen.has(nt.midi)) {
-          seen.add(nt.midi);
-          notesOut.push(nt);
-          minMidi = Math.min(minMidi, nt.midi);
-          maxMidi = Math.max(maxMidi, nt.midi);
-          hasRight = true;
-        }
+    for (const nt of rhPlanned[idx] ?? []) {
+      if (!seen.has(nt.midi)) {
+        seen.add(nt.midi);
+        notesOut.push(nt);
+        minMidi = Math.min(minMidi, nt.midi);
+        maxMidi = Math.max(maxMidi, nt.midi);
+        hasRight = true;
       }
     }
-    if (bucket.lh.length > 0) {
-      for (const nt of assignErgonomicFingers(bucket.lh, 'left', firstLh)) {
-        if (!seen.has(nt.midi)) {
-          seen.add(nt.midi);
-          notesOut.push(nt);
-          minMidi = Math.min(minMidi, nt.midi);
-          maxMidi = Math.max(maxMidi, nt.midi);
-          hasLeft = true;
-        }
+    for (const nt of lhPlanned[idx] ?? []) {
+      if (!seen.has(nt.midi)) {
+        seen.add(nt.midi);
+        notesOut.push(nt);
+        minMidi = Math.min(minMidi, nt.midi);
+        maxMidi = Math.max(maxMidi, nt.midi);
+        hasLeft = true;
       }
     }
 
@@ -669,7 +616,7 @@ export async function parseSongFile(
   }
 
   const lower = file.name.toLowerCase();
-  if (lower.endsWith('.mid') || lower.endsWith('.midi')) {
+  if (lower.endsWith('.mid') || lower.endsWith('.midi') || lower.endsWith('.kar')) {
     const buf = await file.arrayBuffer();
     return parseMidiArrayBuffer(buf, file.name, handSplitMode);
   }
@@ -680,7 +627,18 @@ export async function parseSongFile(
   if (lower.endsWith('.mxl')) {
     throw new Error('Compressed .mxl files are not supported directly—export as uncompressed .musicxml or .mid.');
   }
-  throw new Error('Unsupported file type. Please choose a .mid, .midi, .musicxml, or .xml file.');
+  throw new Error('Unsupported file type. Please choose a .mid, .midi, .kar, .musicxml, or .xml file.');
+}
+
+export function isSupportedSongFile(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  return (
+    lower.endsWith('.mid') ||
+    lower.endsWith('.midi') ||
+    lower.endsWith('.kar') ||
+    lower.endsWith('.musicxml') ||
+    lower.endsWith('.xml')
+  );
 }
 
 export function loadImportedSongs(): Lesson[] {

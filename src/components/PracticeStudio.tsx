@@ -5058,6 +5058,8 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
           <CasioKeyboard
             viewRange={viewRange}
             targetNotes={targetNotes}
+            nextTargetNotes={nextTargetNotes}
+            showHandFrames={showFingerGuide}
             matchedMidis={isPlayingDemo ? targetMidis : matchedChordMidis}
             detectedMidi={
               inputSource === 'midi'

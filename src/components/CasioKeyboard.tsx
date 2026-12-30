@@ -16,6 +16,93 @@ export interface KeyboardHitBurst {
   label?: string;
 }
 
+interface HandFrameInfo {
+  hand: 'left' | 'right';
+  leftPct: number;
+  widthPct: number;
+  cue: string | null;
+  cueKind: 'crossover' | 'shift' | null;
+}
+
+function inferHandSpanUnits(hand: 'left' | 'right', notes: NoteSpec[]): {
+  left: number;
+  right: number;
+  anchor: number;
+} | null {
+  let minNoteLeft = Infinity;
+  let maxNoteRight = -Infinity;
+  const anchorEstimates: number[] = [];
+
+  for (const note of notes) {
+    const key = KEY_BY_MIDI[note.midi];
+    if (!key) continue;
+    const noteLeft = key.isBlack ? key.centerWhiteUnitX - 0.35 : key.whiteUnitX;
+    const noteRight = key.isBlack ? key.centerWhiteUnitX + 0.35 : key.whiteUnitX + 1;
+    const noteUnit = key.isBlack ? key.centerWhiteUnitX - 0.5 : key.whiteUnitX;
+
+    if (noteLeft < minNoteLeft) minNoteLeft = noteLeft;
+    if (noteRight > maxNoteRight) maxNoteRight = noteRight;
+
+    const finger = Math.max(1, Math.min(5, Math.round(note.finger || (hand === 'right' ? 1 : 5))));
+    // Anchor = leftmost white-key unit of the natural 5-finger hand position
+    const anchor = hand === 'right' ? noteUnit - (finger - 1) : noteUnit - (5 - finger);
+    anchorEstimates.push(anchor);
+  }
+
+  if (anchorEstimates.length === 0 || !Number.isFinite(minNoteLeft)) return null;
+
+  const avgAnchor = anchorEstimates.reduce((sum, v) => sum + v, 0) / anchorEstimates.length;
+  const left = Math.min(avgAnchor, minNoteLeft);
+  const right = Math.max(avgAnchor + 5, maxNoteRight);
+  return { left, right, anchor: avgAnchor };
+}
+
+function detectHandCue(
+  hand: 'left' | 'right',
+  currentNotes: NoteSpec[],
+  nextNotes: NoteSpec[],
+  currentAnchor: number
+): { cue: string | null; cueKind: 'crossover' | 'shift' | null } {
+  if (currentNotes.length === 0 || nextNotes.length === 0) {
+    return { cue: null, cueKind: null };
+  }
+
+  // Direct single-note crossover / thumb-under detection
+  if (currentNotes.length === 1 && nextNotes.length === 1) {
+    const cur = currentNotes[0];
+    const nxt = nextNotes[0];
+    if (hand === 'right') {
+      if (cur.finger >= 2 && cur.finger <= 4 && nxt.finger === 1 && nxt.midi > cur.midi) {
+        return { cue: '↪ Thumb under', cueKind: 'crossover' };
+      }
+      if (cur.finger === 1 && nxt.finger >= 2 && nxt.finger <= 4 && nxt.midi < cur.midi) {
+        return { cue: '↩ Cross over', cueKind: 'crossover' };
+      }
+    } else {
+      if (cur.finger >= 2 && cur.finger <= 4 && nxt.finger === 1 && nxt.midi < cur.midi) {
+        return { cue: '↩ Thumb under', cueKind: 'crossover' };
+      }
+      if (cur.finger === 1 && nxt.finger >= 2 && nxt.finger <= 4 && nxt.midi > cur.midi) {
+        return { cue: '↪ Cross over', cueKind: 'crossover' };
+      }
+    }
+  }
+
+  // Hand-position shift detection (anchor jumps >= 3 white keys)
+  const nextSpan = inferHandSpanUnits(hand, nextNotes);
+  if (nextSpan) {
+    const delta = nextSpan.anchor - currentAnchor;
+    if (delta >= 3) {
+      return { cue: '→ Shift up', cueKind: 'shift' };
+    }
+    if (delta <= -3) {
+      return { cue: '← Shift down', cueKind: 'shift' };
+    }
+  }
+
+  return { cue: null, cueKind: null };
+}
+
 const SPARKLE_SPECS = [
   { dx: '-24px', dy: '-38px', rot: '-120deg', color: '#34d399', size: 7 },
   { dx: '-10px', dy: '-54px', rot: '95deg', color: '#38bdf8', size: 8 },
@@ -30,6 +117,10 @@ interface CasioKeyboardProps {
   viewRange: [number, number];
   /** Target notes for the current lesson step */
   targetNotes: NoteSpec[];
+  /** Optional upcoming step notes used to preview thumb-under, cross-over, and hand-shift cues */
+  nextTargetNotes?: NoteSpec[];
+  /** Show 2D left/right 5-finger hand-frame brackets above the active keys */
+  showHandFrames?: boolean;
   /** Currently matched MIDI notes inside a chord/step */
   matchedMidis: number[];
   /** Live MIDI pitch currently heard from microphone (if any) */
@@ -58,6 +149,8 @@ interface CasioKeyboardProps {
 export const CasioKeyboard: React.FC<CasioKeyboardProps> = ({
   viewRange,
   targetNotes,
+  nextTargetNotes = [],
+  showHandFrames = true,
   matchedMidis,
   detectedMidi,
   isWrongPitch,
@@ -157,6 +250,32 @@ export const CasioKeyboard: React.FC<CasioKeyboardProps> = ({
   const isCompact = visibleUnits > 24;
   const isA3ToD5 = startUnit === 12 && endUnit === 23;
 
+  // Compute 2D Left & Right 5-finger hand-frame brackets aligned to the exact visible key units
+  const handFrames: HandFrameInfo[] = [];
+  if (showHandFrames && !accompanimentSplit && targetNotes.length > 0) {
+    (['left', 'right'] as const).forEach((hand) => {
+      const currentHandNotes = targetNotes.filter((n) => n.hand === hand);
+      if (currentHandNotes.length === 0) return;
+      const span = inferHandSpanUnits(hand, currentHandNotes);
+      if (!span) return;
+
+      const clampedLeft = Math.max(startUnit, span.left);
+      const clampedRight = Math.min(endUnit, span.right);
+      if (clampedRight - clampedLeft < 0.25) return;
+
+      const nextHandNotes = nextTargetNotes.filter((n) => n.hand === hand);
+      const { cue, cueKind } = detectHandCue(hand, currentHandNotes, nextHandNotes, span.anchor);
+
+      handFrames.push({
+        hand,
+        leftPct: ((clampedLeft - startUnit) / visibleUnits) * 100,
+        widthPct: ((clampedRight - clampedLeft) / visibleUnits) * 100,
+        cue,
+        cueKind,
+      });
+    });
+  }
+
   return (
     <div className="relative w-full select-none bg-slate-950 px-safe">
       {/* Subtle Casio CTK-551 octave rail (hidden in compact mobile landscape or when connected directly to falling notes) */}
@@ -198,6 +317,45 @@ export const CasioKeyboard: React.FC<CasioKeyboardProps> = ({
               </>
             )}
           </div>
+        </div>
+      )}
+
+      {/* 2D Hand-Frame & Crossover Guidance Rail — aligned 1:1 with the keys below */}
+      {handFrames.length > 0 && (
+        <div
+          className="relative w-full h-6 bg-slate-900/95 border-t border-slate-800/90 overflow-hidden pointer-events-none"
+          aria-hidden="true"
+        >
+          {handFrames.map((frame) => {
+            const isRight = frame.hand === 'right';
+            const bracketTone = isRight
+              ? 'border-sky-400/80 bg-sky-500/12 text-sky-200'
+              : 'border-amber-400/80 bg-amber-500/12 text-amber-200';
+            const cueTone =
+              frame.cueKind === 'crossover'
+                ? 'text-emerald-300'
+                : isRight
+                  ? 'text-sky-300'
+                  : 'text-amber-300';
+
+            return (
+              <div
+                key={frame.hand}
+                style={{
+                  left: `${frame.leftPct}%`,
+                  width: `${frame.widthPct}%`,
+                }}
+                className={`absolute bottom-0 top-1 border-t-2 border-x rounded-t-[3px] transition-all duration-200 ease-out flex items-center justify-center px-1 ${bracketTone}`}
+              >
+                <span className="text-[10px] leading-none font-semibold tracking-wide whitespace-nowrap truncate">
+                  <span>{isRight ? 'RH' : 'LH'}</span>
+                  {frame.cue && (
+                    <span className={`ml-1.5 font-medium ${cueTone}`}>{frame.cue}</span>
+                  )}
+                </span>
+              </div>
+            );
+          })}
         </div>
       )}
 
