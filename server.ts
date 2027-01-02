@@ -2,12 +2,22 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GoogleGenAI } from '@google/genai';
+import type { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
+function getCliFlag(name: string): string | undefined {
+  const idx = process.argv.indexOf(name);
+  if (idx !== -1 && idx + 1 < process.argv.length) {
+    return process.argv[idx + 1];
+  }
+  const eq = process.argv.find((arg) => arg.startsWith(`${name}=`));
+  return eq ? eq.slice(name.length + 1) : undefined;
+}
+
+const PORT = Number(getCliFlag('--port') || process.env.PORT) || 3000;
+const HOST = getCliFlag('--host') || '0.0.0.0';
 const GEMMA_MODEL = 'gemma-4-26b-a4b-it';
 
 const MODEL_CANDIDATES: Array<{
@@ -22,7 +32,7 @@ const MODEL_CANDIDATES: Array<{
 ];
 
 let sharedAiClient: GoogleGenAI | null = null;
-function getAiClient(): GoogleGenAI {
+async function getAiClient(): Promise<GoogleGenAI> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     throw Object.assign(
@@ -31,7 +41,8 @@ function getAiClient(): GoogleGenAI {
     );
   }
   if (!sharedAiClient) {
-    sharedAiClient = new GoogleGenAI({
+    const { GoogleGenAI: GoogleGenAICtor } = await import('@google/genai');
+    sharedAiClient = new GoogleGenAICtor({
       apiKey,
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     });
@@ -90,7 +101,7 @@ async function runGemmaJsonInteraction(params: {
   input: string;
   schema?: Record<string, unknown>;
 }): Promise<{ data: unknown; model: string }> {
-  const ai = getAiClient();
+  const ai = await getAiClient();
   let lastError: unknown;
   const now = Date.now();
 
@@ -1053,12 +1064,6 @@ async function startServer() {
   });
 
   if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false, ws: false },
-      appType: 'spa',
-    });
-
     // Serve a clean no-WebSocket /@vite/client when HMR is disabled so CSS
     // injection and hot-context stubs work without failing WebSocket probes.
     app.get('/@vite/client', (_req, res) => {
@@ -1141,7 +1146,23 @@ export class ErrorOverlay extends (globalThis.HTMLElement || Object) {}
       );
     });
 
-    app.use(vite.middlewares);
+    // Initialize Vite in the background so port 3000 binds immediately on cold start
+    // while incoming page/module requests transparently wait for Vite to finish booting.
+    const viteReadyPromise = import('vite').then(({ createServer: createViteServer }) =>
+      createViteServer({
+        server: { middlewareMode: true, hmr: false, ws: false },
+        appType: 'spa',
+      })
+    );
+    viteReadyPromise.catch((err) => {
+      console.error('Failed to initialize Vite dev middleware:', err);
+    });
+
+    app.use((req, res, next) => {
+      viteReadyPromise
+        .then((vite) => vite.middlewares(req, res, next))
+        .catch(next);
+    });
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
@@ -1150,9 +1171,12 @@ export class ErrorOverlay extends (globalThis.HTMLElement || Object) {}
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`KeyStep server running on http://0.0.0.0:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    console.log(`KeyStep server running on http://${HOST}:${PORT}`);
   });
 }
 
-void startServer();
+startServer().catch((err) => {
+  console.error('KeyStep server failed to start:', err);
+  process.exit(1);
+});

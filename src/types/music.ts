@@ -112,6 +112,10 @@ export interface LessonStep {
   measure: number; // 1-indexed measure number
   notes: NoteSpec[];
   cue?: string;
+  /** Optional syllable or word aligned to this step for Karaoke Wait Mode */
+  lyric?: string;
+  /** True when this step begins a new lyrical phrase line */
+  lyricLineBreak?: boolean;
 }
 
 export type LessonDifficulty = 'Easy' | 'Medium' | 'Hard';

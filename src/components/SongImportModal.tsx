@@ -314,6 +314,12 @@ export const SongImportModal: React.FC<SongImportModalProps> = ({
                       ? 'Left Hand'
                       : 'Right Hand'}
                 </span>
+                {parsed.hasLyrics && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-sky-600 dark:text-sky-400">Synced Lyrics</span>
+                  </>
+                )}
                 {parsed.wasTrimmed && (
                   <>
                     <span aria-hidden="true">·</span>

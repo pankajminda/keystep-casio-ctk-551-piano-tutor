@@ -107,7 +107,13 @@ function pickConsonantBassRoot(
 function rebuildStepsAndRange(
   lessonId: string,
   beatsPerMeasure: number,
-  rawSteps: { duration: number; notes: NoteSpec[]; cue?: string }[]
+  rawSteps: {
+    duration: number;
+    notes: NoteSpec[];
+    cue?: string;
+    lyric?: string;
+    lyricLineBreak?: boolean;
+  }[]
 ): { steps: LessonStep[]; range: [number, number] } {
   let beat = 0;
   let minMidi = 96;
@@ -125,6 +131,8 @@ function rebuildStepsAndRange(
       measure: Math.floor((beat + 0.001) / beatsPerMeasure) + 1,
       notes: item.notes,
       cue: item.cue,
+      ...(item.lyric ? { lyric: item.lyric } : {}),
+      ...(item.lyricLineBreak ? { lyricLineBreak: true } : {}),
     };
     beat += item.duration;
     return step;
@@ -205,7 +213,13 @@ export function buildLessonForDifficulty(
 
   // ==================== 1. SCALE DOWN TO EASY ====================
   if (targetTier === 'Easy') {
-    const raw: { duration: number; notes: NoteSpec[]; cue?: string }[] = [];
+    const raw: {
+      duration: number;
+      notes: NoteSpec[];
+      cue?: string;
+      lyric?: string;
+      lyricLineBreak?: boolean;
+    }[] = [];
 
     if (hasRh) {
       baseLesson.steps.forEach((step) => {
@@ -216,6 +230,8 @@ export function buildLessonForDifficulty(
             duration: step.duration,
             notes: [topMelody],
             cue: step.cue,
+            lyric: step.lyric,
+            lyricLineBreak: step.lyricLineBreak,
           });
         } else if (raw.length > 0) {
           // Absorb pure left-hand accompaniment filler subdivisions into the preceding melody note
@@ -226,6 +242,8 @@ export function buildLessonForDifficulty(
             duration: step.duration,
             notes: [{ ...fallback, hand: 'right', finger: 1 }],
             cue: step.cue,
+            lyric: step.lyric,
+            lyricLineBreak: step.lyricLineBreak,
           });
         }
       });
@@ -266,6 +284,8 @@ export function buildLessonForDifficulty(
             },
           ],
           cue: step.cue,
+          lyric: step.lyric,
+          lyricLineBreak: step.lyricLineBreak,
         });
       }
     });
@@ -293,7 +313,13 @@ export function buildLessonForDifficulty(
 
   // ==================== 2. SCALE HARD DOWN TO MEDIUM ====================
   if (targetTier === 'Medium' && baseLesson.difficulty === 'Hard') {
-    const raw: { duration: number; notes: NoteSpec[]; cue?: string }[] = [];
+    const raw: {
+      duration: number;
+      notes: NoteSpec[];
+      cue?: string;
+      lyric?: string;
+      lyricLineBreak?: boolean;
+    }[] = [];
 
     baseLesson.steps.forEach((step, idx) => {
       const isDownbeat = Math.abs(step.beat % beatsPerMeasure) < 0.02;
@@ -316,6 +342,8 @@ export function buildLessonForDifficulty(
           duration: step.duration,
           notes: keptNotes,
           cue: step.cue,
+          lyric: step.lyric,
+          lyricLineBreak: step.lyricLineBreak,
         });
       } else if (raw.length > 0) {
         raw[raw.length - 1].duration += step.duration;
@@ -345,7 +373,13 @@ export function buildLessonForDifficulty(
 
   // ==================== 3. SCALE EASY UP TO MEDIUM ====================
   if (targetTier === 'Medium' && baseLesson.difficulty === 'Easy') {
-    const raw: { duration: number; notes: NoteSpec[]; cue?: string }[] = [];
+    const raw: {
+      duration: number;
+      notes: NoteSpec[];
+      cue?: string;
+      lyric?: string;
+      lyricLineBreak?: boolean;
+    }[] = [];
 
     baseLesson.steps.forEach((step, idx) => {
       const isDownbeat = Math.abs(step.beat % beatsPerMeasure) < 0.02;
@@ -375,6 +409,8 @@ export function buildLessonForDifficulty(
         duration: step.duration,
         notes,
         cue: step.cue,
+        lyric: step.lyric,
+        lyricLineBreak: step.lyricLineBreak,
       });
     });
 
@@ -400,7 +436,13 @@ export function buildLessonForDifficulty(
   }
 
   // ==================== 4. SCALE EASY OR MEDIUM UP TO HARD ====================
-  const raw: { duration: number; notes: NoteSpec[]; cue?: string }[] = [];
+  const raw: {
+    duration: number;
+    notes: NoteSpec[];
+    cue?: string;
+    lyric?: string;
+    lyricLineBreak?: boolean;
+  }[] = [];
 
   baseLesson.steps.forEach((step, idx) => {
     const beatInBar = step.beat % beatsPerMeasure;
@@ -485,6 +527,8 @@ export function buildLessonForDifficulty(
       duration: step.duration,
       notes: nextNotes,
       cue: step.cue,
+      lyric: step.lyric,
+      lyricLineBreak: step.lyricLineBreak,
     });
   });
 

@@ -15,6 +15,14 @@ interface RawNoteEvent {
   trackIndex: number;
   staff?: number;
   finger?: 1 | 2 | 3 | 4 | 5;
+  lyric?: string;
+  lyricLineBreak?: boolean;
+}
+
+interface RawLyricEvent {
+  beat: number;
+  text: string;
+  lineBreak: boolean;
 }
 
 export interface ImportedSongSummary {
@@ -22,6 +30,7 @@ export interface ImportedSongSummary {
   sourceFormat: 'midi' | 'musicxml';
   totalSourceNotes: number;
   wasTrimmed: boolean;
+  hasLyrics: boolean;
 }
 
 function clampToPlayableKeyboard(midi: number): number {
@@ -62,6 +71,7 @@ function keySigFromFifths(fifths: number): Lesson['keySignature'] {
 
 function buildLessonFromRawNotes(params: {
   notes: RawNoteEvent[];
+  lyrics?: RawLyricEvent[];
   title: string;
   tempoBpm: number;
   timeSignature: [number, number];
@@ -69,7 +79,7 @@ function buildLessonFromRawNotes(params: {
   sourceFormat: 'midi' | 'musicxml';
   handSplitMode?: 'auto' | 'right' | 'left';
 }): ImportedSongSummary {
-  const { notes, tempoBpm, timeSignature, sourceFormat, handSplitMode = 'auto' } = params;
+  const { notes, lyrics = [], tempoBpm, timeSignature, sourceFormat, handSplitMode = 'auto' } = params;
   if (notes.length === 0) {
     throw new Error('No playable piano notes were found in this file.');
   }
@@ -109,6 +119,8 @@ function buildLessonFromRawNotes(params: {
     duration: number;
     rh: Array<{ midi: number; finger?: 1 | 2 | 3 | 4 | 5 }>;
     lh: Array<{ midi: number; finger?: 1 | 2 | 3 | 4 | 5 }>;
+    lyric?: string;
+    lyricLineBreak?: boolean;
   }
 
   const buckets: QuantizedBucket[] = [];
@@ -142,13 +154,57 @@ function buildLessonFromRawNotes(params: {
         targetArr.push({ midi, finger: raw.finger });
       }
       last.duration = Math.max(last.duration, dur);
+      if (raw.lyric && !last.lyric) {
+        last.lyric = raw.lyric;
+      }
+      if (raw.lyricLineBreak) {
+        last.lyricLineBreak = true;
+      }
     } else {
       buckets.push({
         beat: qBeat,
         duration: dur,
         rh: hand === 'right' ? [{ midi, finger: raw.finger }] : [],
         lh: hand === 'left' ? [{ midi, finger: raw.finger }] : [],
+        lyric: raw.lyric,
+        lyricLineBreak: raw.lyricLineBreak,
       });
+    }
+  }
+
+  // Align standalone MIDI/KAR lyric events to the nearest quantized melody step
+  if (lyrics.length > 0 && buckets.length > 0) {
+    const sortedLyrics = [...lyrics].sort((a, b) => a.beat - b.beat);
+    let searchStart = 0;
+    for (const lyr of sortedLyrics) {
+      const relBeat = Math.max(0, lyr.beat - firstBeat);
+      while (searchStart < buckets.length - 1 && buckets[searchStart].beat < relBeat - 0.5) {
+        searchStart++;
+      }
+      let bestIdx = -1;
+      let bestDist = Infinity;
+      const limit = Math.min(buckets.length - 1, searchStart + 6);
+      for (let i = searchStart; i <= limit; i++) {
+        const dist = Math.abs(buckets[i].beat - relBeat);
+        // Slightly prefer buckets that don't yet have a lyric assigned
+        const penalty = buckets[i].lyric ? 0.18 : 0;
+        if (dist <= 0.55 && dist + penalty < bestDist) {
+          bestDist = dist + penalty;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0) {
+        const target = buckets[bestIdx];
+        if (!target.lyric) {
+          target.lyric = lyr.text;
+        } else if (target.lyric.length + lyr.text.length <= 28) {
+          const glue = target.lyric.endsWith('-') ? '' : ' ';
+          target.lyric = `${target.lyric}${glue}${lyr.text}`;
+        }
+        if (lyr.lineBreak) {
+          target.lyricLineBreak = true;
+        }
+      }
     }
   }
 
@@ -205,8 +261,13 @@ function buildLessonFromRawNotes(params: {
       duration: bucket.duration,
       measure,
       notes: notesOut,
+      ...(bucket.lyric ? { lyric: bucket.lyric } : {}),
+      ...(bucket.lyricLineBreak ? { lyricLineBreak: true } : {}),
     };
   });
+
+  const lyricStepCount = steps.filter((s) => Boolean(s.lyric)).length;
+  const hasLyrics = lyricStepCount >= 3;
 
   const defaultHands: HandFilter =
     hasRight && hasLeft ? 'both' : hasLeft ? 'left' : 'right';
@@ -228,10 +289,10 @@ function buildLessonFromRawNotes(params: {
     title: cleanTitle,
     subtitle: `Imported ${sourceFormat === 'midi' ? 'MIDI' : 'MusicXML'} · ${
       defaultHands === 'both' ? 'Both Hands' : defaultHands === 'left' ? 'Left Hand' : 'Right Hand'
-    }`,
+    }${hasLyrics ? ' · With Lyrics' : ''}`,
     description: `Imported from ${sourceFormat.toUpperCase()} (${steps.length} playable steps${
-      wasTrimmed ? ', trimmed to first 320 steps' : ''
-    }). Practice with Wait Mode, falling notes, hand isolation, and auto-accompaniment.`,
+      hasLyrics ? ', synchronized lyrics included' : ''
+    }${wasTrimmed ? ', trimmed to first 320 steps' : ''}). Practice with Wait Mode, falling notes, hand isolation, and auto-accompaniment.`,
     tempoBpm: Math.max(45, Math.min(180, Math.round(tempoBpm))),
     timeSignature: [beatsPerMeasure, timeSignature[1] || 4],
     range: [rangeMin, rangeMax],
@@ -250,6 +311,7 @@ function buildLessonFromRawNotes(params: {
     sourceFormat,
     totalSourceNotes: notes.length,
     wasTrimmed,
+    hasLyrics,
   };
 }
 
@@ -296,6 +358,17 @@ export function parseMidiArrayBuffer(
   let timeSignature: [number, number] = [4, 4];
   let detectedTitle = '';
   const rawNotes: RawNoteEvent[] = [];
+  const rawLyricMetaEvents: RawLyricEvent[] = []; // MIDI 0x05 Lyric
+  const rawKarTextEvents: RawLyricEvent[] = []; // MIDI 0x01 Karaoke .kar Text fallback
+  const utf8Decoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8', { fatal: false }) : null;
+  const decodeMidiText = (start: number, len: number): string => {
+    const safeLen = Math.min(len, Math.max(0, view.byteLength - start));
+    if (safeLen <= 0) return '';
+    if (utf8Decoder) {
+      return utf8Decoder.decode(new Uint8Array(buffer, start, safeLen));
+    }
+    return readStr(start, safeLen);
+  };
   let totalEventsParsed = 0;
   const MAX_EVENTS = 25000;
 
@@ -366,6 +439,29 @@ export function parseMidiArrayBuffer(
           const candidate = readStr(pos, metaLen.value).replace(/[^\x20-\x7E]/g, '').trim();
           if (candidate.length >= 2 && !/^(track|piano|untitled)/i.test(candidate)) {
             detectedTitle = candidate;
+          }
+        } else if ((metaType === 0x05 || metaType === 0x01) && metaLen.value > 0 && metaLen.value < 120) {
+          const rawText = decodeMidiText(pos, metaLen.value).replace(/\0/g, '');
+          const trimmed = rawText.trim();
+          // Skip KAR header metadata (@KMIDI, @LENGL, @T..., @I...) and copyright banners
+          const isKarHeader =
+            trimmed.startsWith('@') ||
+            /^(copyright|created by|karaoke|http|www\.|midi)/i.test(trimmed);
+          if (trimmed.length > 0 && !isKarHeader) {
+            const lineBreak = /^[/\\\r\n]/.test(rawText);
+            const cleaned = rawText
+              .replace(/^[/\\\r\n]+/, '')
+              .replace(/[\r\n]+/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim();
+            if (cleaned.length > 0) {
+              const targetList = metaType === 0x05 ? rawLyricMetaEvents : rawKarTextEvents;
+              targetList.push({
+                beat: absTick / ticksPerQuarter,
+                text: cleaned,
+                lineBreak,
+              });
+            }
           }
         }
         pos = dataEnd;
@@ -441,8 +537,16 @@ export function parseMidiArrayBuffer(
     offset = trackEnd;
   }
 
+  const chosenLyrics =
+    rawLyricMetaEvents.length >= 3
+      ? rawLyricMetaEvents
+      : rawKarTextEvents.length >= 4
+        ? rawKarTextEvents
+        : [];
+
   return buildLessonFromRawNotes({
     notes: rawNotes,
+    lyrics: chosenLyrics,
     title: detectedTitle || fileName,
     tempoBpm,
     timeSignature,
@@ -574,6 +678,16 @@ export function parseMusicXmlText(
           const fingerNum = Number(
             child.querySelector('notations > technical > fingering')?.textContent?.trim() ?? 0
           );
+          const lyricNode =
+            child.querySelector('lyric[number="1"]') ?? child.querySelector('lyric');
+          const rawLyricText = lyricNode?.querySelector('text')?.textContent?.trim() ?? '';
+          const syllabic = lyricNode?.querySelector('syllabic')?.textContent?.trim().toLowerCase() ?? '';
+          const formattedLyric =
+            rawLyricText.length > 0
+              ? (syllabic === 'begin' || syllabic === 'middle') && !rawLyricText.endsWith('-')
+                ? `${rawLyricText}-`
+                : rawLyricText
+              : undefined;
 
           rawNotes.push({
             startBeat: noteStart,
@@ -585,6 +699,7 @@ export function parseMusicXmlText(
               fingerNum >= 1 && fingerNum <= 5
                 ? (fingerNum as 1 | 2 | 3 | 4 | 5)
                 : undefined,
+            lyric: formattedLyric,
           });
         }
       }

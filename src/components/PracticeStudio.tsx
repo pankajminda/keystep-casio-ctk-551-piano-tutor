@@ -52,6 +52,7 @@ import { MicEngineStatusSnapshot, pitchEngine } from '../audio/pitchEngine';
 import { getLessonCTKSetup } from '../data/ctk551Manual';
 import { getNextLesson } from '../data/curriculum';
 import { getNextIndianLesson } from '../data/indianCurriculum';
+import { getPhraseWindowForStep, resolveLessonLyrics } from '../data/songLyrics';
 import { ALL_TRINITY_LESSONS } from '../data/trinitySyllabus';
 import { useMidi } from '../hooks/useMidi';
 import { useFullscreen, usePWAInstall } from '../hooks/usePWAInstall';
@@ -105,6 +106,7 @@ import { GemmaPracticeCoachCard } from './GemmaPracticeCoachCard';
 import { HANDS_SEPARATE_STEPS, HandsSeparateGuideModal } from './HandsSeparateTutorialGuide';
 import { FallingNotesView } from './FallingNotesView';
 import { HandFingerGuide } from './HandFingerGuide';
+import { KaraokeLyricBar } from './KaraokeLyricBar';
 import { SargamNotationView } from './SargamNotationView';
 import { SheetMusicView } from './SheetMusicView';
 import { StudioLiveCoachDrawer } from './StudioLiveCoachDrawer';
@@ -633,6 +635,38 @@ export const PracticeStudio: React.FC<PracticeStudioProps> = ({
   const practiceModeRef = useRef<PlayMode>(practiceMode);
   practiceModeRef.current = practiceMode;
 
+  // Synchronized Karaoke Lyrics & "Hear Phrase First" Call-and-Response Wait Mode
+  const lyricTrack = useMemo(() => resolveLessonLyrics(lesson), [lesson]);
+  const currentPhrase = useMemo(
+    () => getPhraseWindowForStep(lesson, activeStepIdx, lyricTrack),
+    [lesson, activeStepIdx, lyricTrack]
+  );
+  const [showLyrics, setShowLyrics] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('keystep_show_lyrics_v1') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [autoHearPhrase, setAutoHearPhrase] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('keystep_auto_hear_phrase_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [phrasePreviewWindow, setPhrasePreviewWindow] = useState<{
+    startStepIdx: number;
+    endStepIdx: number;
+    returnStepIdx: number;
+    label: string;
+  } | null>(null);
+  const isPhrasePreviewing = phrasePreviewWindow !== null;
+  const [yourTurnPrompt, setYourTurnPrompt] = useState(false);
+  const yourTurnTimerRef = useRef<number | null>(null);
+  const autoHearTimerRef = useRef<number | null>(null);
+  const lastAutoHeardPhraseStartRef = useRef<number>(-1);
+
   const [completedStepIds, setCompletedStepIds] = useState<Set<string>>(() => new Set());
   const [matchedChordMidis, setMatchedChordMidis] = useState<number[]>([]);
   const [errorStepId, setErrorStepId] = useState<string | null>(null);
@@ -746,7 +780,7 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
 
   // Smoothly glide Falling Notes playhead in Note Wait Mode so stacked tiles visibly step one-by-one instead of teleporting
   useEffect(() => {
-    if (isPlayingDemo || (practiceMode === 'practice' && isPlayAlongRunning)) {
+    if (isPlayingDemo || isPhrasePreviewing || (practiceMode === 'practice' && isPlayAlongRunning)) {
       visualBeatRef.current = currentBeat;
       setVisualBeat(currentBeat);
       return;
@@ -779,7 +813,7 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
 
     rafId = requestAnimationFrame(animate);
     return () => cancelAnimationFrame(rafId);
-  }, [currentBeat, isPlayingDemo, practiceMode, isPlayAlongRunning]);
+  }, [currentBeat, isPlayingDemo, isPhrasePreviewing, practiceMode, isPlayAlongRunning]);
 
   const handleSelectGuideMode = useCallback(
     (nextGuide: GuideMode) => {
@@ -791,6 +825,12 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
 
   const handleSelectPlayMode = useCallback(
     (nextPlayMode: PlayMode) => {
+      setPhrasePreviewWindow(null);
+      setYourTurnPrompt(false);
+      if (autoHearTimerRef.current !== null) {
+        window.clearTimeout(autoHearTimerRef.current);
+        autoHearTimerRef.current = null;
+      }
       setPracticeMode(nextPlayMode);
       onChangePlayMode?.(nextPlayMode);
 
@@ -871,6 +911,13 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
     setVisualBeat(initialBeat);
     setIsPlayingDemo(modeNow === 'listen');
     setIsPlayAlongRunning(modeNow === 'practice');
+    setPhrasePreviewWindow(null);
+    setYourTurnPrompt(false);
+    lastAutoHeardPhraseStartRef.current = -1;
+    if (autoHearTimerRef.current !== null) {
+      window.clearTimeout(autoHearTimerRef.current);
+      autoHearTimerRef.current = null;
+    }
     setCompletedStepIds(new Set());
     setMatchedChordMidis([]);
     setErrorStepId(null);
@@ -1614,7 +1661,7 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
     targetMidis,
     practiceMode,
     isPlayAlongRunning,
-    isPlayingDemo,
+    isPlayingDemo: isPlayingDemo || isPhrasePreviewing,
     completionSummary,
     completeMatchedStep,
   });
@@ -1625,7 +1672,7 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
       targetMidis,
       practiceMode,
       isPlayAlongRunning,
-      isPlayingDemo,
+      isPlayingDemo: isPlayingDemo || isPhrasePreviewing,
       completionSummary,
       completeMatchedStep,
     };
@@ -1636,6 +1683,7 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
     practiceMode,
     isPlayAlongRunning,
     isPlayingDemo,
+    isPhrasePreviewing,
     completionSummary,
     completeMatchedStep,
   ]);
@@ -2397,6 +2445,249 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
     masteryStage,
     enterMasteryStage,
   ]);
+
+  // Cleanup phrase preview timers on unmount
+  useEffect(() => {
+    return () => {
+      if (yourTurnTimerRef.current !== null) {
+        window.clearTimeout(yourTurnTimerRef.current);
+      }
+      if (autoHearTimerRef.current !== null) {
+        window.clearTimeout(autoHearTimerRef.current);
+      }
+    };
+  }, []);
+
+  // "Hear Phrase First" Call-and-Response preview loop (plays only the current phrase aloud, then rewinds to Wait Mode)
+  useEffect(() => {
+    if (!phrasePreviewWindow) return;
+
+    let cancelled = false;
+    let rafId = 0;
+    const effectiveBpm = lesson.tempoBpm * speed;
+    const beatsPerSec = effectiveBpm / 60;
+
+    const startIdx = Math.max(0, Math.min(lesson.steps.length - 1, phrasePreviewWindow.startStepIdx));
+    const endIdx = Math.max(startIdx, Math.min(lesson.steps.length - 1, phrasePreviewWindow.endStepIdx));
+    const originBeat = lesson.steps[startIdx]?.beat ?? 0;
+    const lastStep = lesson.steps[endIdx];
+    const endBeat = lastStep ? lastStep.beat + lastStep.duration : originBeat;
+
+    if (inputSource === 'mic') {
+      pitchEngine.setMutedIndefinitely(true);
+    }
+
+    const originTime = performance.now();
+    const playedStepIndices = new Set<number>();
+
+    const tick = (now: number) => {
+      if (cancelled) return;
+      const elapsedSec = (now - originTime) / 1000;
+      const beatNow = originBeat + elapsedSec * beatsPerSec;
+
+      currentBeatRef.current = beatNow;
+      setCurrentBeat(beatNow);
+
+      for (let i = startIdx; i <= endIdx; i++) {
+        const s = lesson.steps[i];
+        if (s.beat >= originBeat - 0.01 && s.beat <= beatNow && !playedStepIndices.has(i)) {
+          playedStepIndices.add(i);
+          activeStepIdxRef.current = i;
+          setActiveStepIdx(i);
+          const notesToPlay =
+            autoPlayOtherHand && handFilter !== 'both' ? s.notes : getTargetNotesForStep(s);
+          if (notesToPlay.length > 0) {
+            const durSec = Math.max(0.2, (s.duration / beatsPerSec) * 0.92);
+            const midis = notesToPlay.map((n) => n.midi);
+            if (midiOutActiveRef.current && midiEngine.canSendMidiOut()) {
+              midiEngine.playChordOut(midis, durSec, 0.8);
+            } else {
+              pianoSynth.playChord(midis, durSec, 0.8);
+            }
+          }
+        }
+      }
+
+      if (beatNow >= endBeat + 0.22) {
+        midiEngine.allNotesOff();
+        const returnIdx = Math.max(0, Math.min(lesson.steps.length - 1, phrasePreviewWindow.returnStepIdx));
+        const returnBeat = lesson.steps[returnIdx]?.beat ?? 0;
+        activeStepIdxRef.current = returnIdx;
+        currentBeatRef.current = returnBeat;
+        visualBeatRef.current = returnBeat;
+        setActiveStepIdx(returnIdx);
+        setCurrentBeat(returnBeat);
+        setVisualBeat(returnBeat);
+        const expectedReturnMidis = lesson.steps[returnIdx]
+          ? getTargetNotesForStep(lesson.steps[returnIdx]).map((n) => n.midi)
+          : [];
+        pitchEngine.setExpectedMidis(expectedReturnMidis);
+        setPhrasePreviewWindow(null);
+        setYourTurnPrompt(true);
+        if (yourTurnTimerRef.current !== null) {
+          window.clearTimeout(yourTurnTimerRef.current);
+        }
+        yourTurnTimerRef.current = window.setTimeout(() => {
+          setYourTurnPrompt(false);
+        }, 4200);
+        setFeedbackHint({
+          kind: 'idle',
+          message: `Your turn — play ${phrasePreviewWindow.label} on the keys`,
+        });
+        return;
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+      midiEngine.allNotesOff();
+      if (inputSource === 'mic') {
+        pitchEngine.setMutedIndefinitely(false);
+        pitchEngine.muteFor(320);
+      }
+    };
+  }, [
+    phrasePreviewWindow,
+    lesson.steps,
+    lesson.tempoBpm,
+    speed,
+    autoPlayOtherHand,
+    handFilter,
+    getTargetNotesForStep,
+    inputSource,
+  ]);
+
+  // Auto-Hear Phrase (Call-and-Response): whenever Wait Mode enters a new phrase, preview it aloud once
+  useEffect(() => {
+    if (
+      !autoHearPhrase ||
+      practiceMode !== 'wait' ||
+      isPlayingDemo ||
+      isPhrasePreviewing ||
+      Boolean(completionSummary) ||
+      examMode
+    ) {
+      return;
+    }
+
+    if (
+      activeStepIdx === currentPhrase.startStepIdx &&
+      lastAutoHeardPhraseStartRef.current !== currentPhrase.startStepIdx
+    ) {
+      lastAutoHeardPhraseStartRef.current = currentPhrase.startStepIdx;
+      const delayMs = activeStepIdx === 0 ? 180 : 320;
+      autoHearTimerRef.current = window.setTimeout(() => {
+        autoHearTimerRef.current = null;
+        setYourTurnPrompt(false);
+        setPhrasePreviewWindow({
+          startStepIdx: currentPhrase.startStepIdx,
+          endStepIdx: currentPhrase.endStepIdx,
+          returnStepIdx: currentPhrase.startStepIdx,
+          label: currentPhrase.label,
+        });
+      }, delayMs);
+    }
+
+    return () => {
+      if (autoHearTimerRef.current !== null) {
+        window.clearTimeout(autoHearTimerRef.current);
+        autoHearTimerRef.current = null;
+      }
+    };
+  }, [
+    autoHearPhrase,
+    practiceMode,
+    isPlayingDemo,
+    isPhrasePreviewing,
+    completionSummary,
+    examMode,
+    activeStepIdx,
+    currentPhrase,
+  ]);
+
+  const handleToggleShowLyrics = useCallback(() => {
+    setShowLyrics((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('keystep_show_lyrics_v1', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleHearPhrase = useCallback(() => {
+    if (phrasePreviewWindow) {
+      const returnIdx = phrasePreviewWindow.returnStepIdx;
+      const returnBeat = lesson.steps[returnIdx]?.beat ?? 0;
+      setPhrasePreviewWindow(null);
+      midiEngine.allNotesOff();
+      activeStepIdxRef.current = returnIdx;
+      currentBeatRef.current = returnBeat;
+      visualBeatRef.current = returnBeat;
+      setActiveStepIdx(returnIdx);
+      setCurrentBeat(returnBeat);
+      setVisualBeat(returnBeat);
+      setFeedbackHint({
+        kind: 'idle',
+        message: 'Note Wait active — play the highlighted key(s) at your own pace',
+      });
+      return;
+    }
+
+    setIsPlayingDemo(false);
+    setYourTurnPrompt(false);
+    lastAutoHeardPhraseStartRef.current = currentPhrase.startStepIdx;
+    setFeedbackHint({
+      kind: 'idle',
+      message: `Listening to ${currentPhrase.label}… Wait Mode resumes automatically`,
+    });
+    setPhrasePreviewWindow({
+      startStepIdx: currentPhrase.startStepIdx,
+      endStepIdx: currentPhrase.endStepIdx,
+      returnStepIdx: currentPhrase.startStepIdx,
+      label: currentPhrase.label,
+    });
+  }, [phrasePreviewWindow, lesson.steps, currentPhrase]);
+
+  const handleToggleAutoHearPhrase = useCallback(() => {
+    setAutoHearPhrase((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('keystep_auto_hear_phrase_v1', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      if (next) {
+        lastAutoHeardPhraseStartRef.current = -1;
+      } else {
+        setPhrasePreviewWindow(null);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleJumpToLyricStep = useCallback(
+    (idx: number) => {
+      const safeIdx = Math.max(0, Math.min(lesson.steps.length - 1, idx));
+      const beat = lesson.steps[safeIdx]?.beat ?? 0;
+      setPhrasePreviewWindow(null);
+      setYourTurnPrompt(false);
+      lastAutoHeardPhraseStartRef.current = -1;
+      activeStepIdxRef.current = safeIdx;
+      currentBeatRef.current = beat;
+      visualBeatRef.current = beat;
+      setActiveStepIdx(safeIdx);
+      setCurrentBeat(beat);
+      setVisualBeat(beat);
+    },
+    [lesson.steps]
+  );
 
   // Practice mode real-time metronome / beat advancement loop
   useEffect(() => {
@@ -4983,6 +5274,21 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
                   }}
                 />
               )}
+              {/* Synchronized Karaoke Lyric Strip & Hear Phrase First (Sheet Music Mode) */}
+              <KaraokeLyricBar
+                lyricTrack={lyricTrack}
+                activeStepIdx={activeStepIdx}
+                visible={showLyrics}
+                onToggleVisible={handleToggleShowLyrics}
+                onSelectStep={handleJumpToLyricStep}
+                isPhrasePreviewing={isPhrasePreviewing}
+                phraseLabel={currentPhrase.label}
+                onToggleHearPhrase={handleToggleHearPhrase}
+                autoHearPhrase={autoHearPhrase}
+                onToggleAutoHearPhrase={handleToggleAutoHearPhrase}
+                showPhraseControls={practiceMode === 'wait' && !examMode}
+                yourTurnPrompt={yourTurnPrompt}
+              />
               {/* Compact coaching tip below notation (accessible inside Controls drawer in mobile landscape) */}
               <div className="landscape-phone:hidden px-4 py-2 bg-white dark:bg-slate-900 text-xs text-slate-600 dark:text-slate-400 flex items-center justify-between gap-4">
                 <span>
@@ -5015,7 +5321,7 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
                   <HandFingerGuide
                     targetNotes={targetNotes}
                     nextNotes={nextTargetNotes}
-                    matchedMidis={isPlayingDemo ? targetMidis : matchedChordMidis}
+                    matchedMidis={isPlayingDemo || isPhrasePreviewing ? targetMidis : matchedChordMidis}
                     justMatched={justMatchedPulse}
                     handFilter={handFilter}
                     lessonHasLeft={lessonHasLeft}
@@ -5023,6 +5329,21 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
                   />
                 </div>
               )}
+              {/* Synchronized Karaoke Lyric Strip & Hear Phrase First (Falling Notes Mode — stays visible above runway) */}
+              <KaraokeLyricBar
+                lyricTrack={lyricTrack}
+                activeStepIdx={activeStepIdx}
+                visible={showLyrics}
+                onToggleVisible={handleToggleShowLyrics}
+                onSelectStep={handleJumpToLyricStep}
+                isPhrasePreviewing={isPhrasePreviewing}
+                phraseLabel={currentPhrase.label}
+                onToggleHearPhrase={handleToggleHearPhrase}
+                autoHearPhrase={autoHearPhrase}
+                onToggleAutoHearPhrase={handleToggleAutoHearPhrase}
+                showPhraseControls={practiceMode === 'wait' && !examMode}
+                yourTurnPrompt={yourTurnPrompt}
+              />
               <FallingNotesView
                 lesson={lesson}
                 mode={visualMode}
@@ -5045,7 +5366,7 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
               <HandFingerGuide
                 targetNotes={targetNotes}
                 nextNotes={nextTargetNotes}
-                matchedMidis={isPlayingDemo ? targetMidis : matchedChordMidis}
+                matchedMidis={isPlayingDemo || isPhrasePreviewing ? targetMidis : matchedChordMidis}
                 justMatched={justMatchedPulse}
                 handFilter={handFilter}
                 lessonHasLeft={lessonHasLeft}
@@ -5060,7 +5381,7 @@ const PLAY_ALONG_EARLY_WINDOW_BEATS = 0.35;
             targetNotes={targetNotes}
             nextTargetNotes={nextTargetNotes}
             showHandFrames={showFingerGuide}
-            matchedMidis={isPlayingDemo ? targetMidis : matchedChordMidis}
+            matchedMidis={isPlayingDemo || isPhrasePreviewing ? targetMidis : matchedChordMidis}
             detectedMidi={
               inputSource === 'midi'
                 ? midiState.heldMidis.length === 1
